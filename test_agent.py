@@ -85,13 +85,12 @@ assert (rules["days"], rules["people"], rules["budget"], rules["currency"], rule
 assert A.read_by_rules("solo, €500 spending money, 2027-03-01", TODAY)["start"] == date(2027, 3, 1)
 assert A.read_by_rules("solo, €500 spending money", TODAY)["covers"] == "daily spending"
 
-# Missing details: one question listing all of them, then a plan with the gaps assumed.
-question = answer("2 days in Testville")
-assert question.asked and len(question.messages) == 1
-assert all(w in question.messages[0] for w in ("how many people", "budget", "date you arrive")), question.messages[0]
-assert "how many days" not in question.messages[0]
+# Missing details: plan first, with the guesses said out loud; an earlier message still fills gaps.
+first = answer("2 days in Testville")
+assert "Day 2" in text(first) and "I assumed: 2 people" in first.messages[0], first.messages[0]
+assert "no dates yet" in first.messages[0] and "no budget" in first.messages[0]
 after = answer("3 people", earlier="2 days in Testville")
-assert not after.asked and "For 3 people" in after.messages[0] and "Day 2" in text(after)
+assert "For 3 people" in after.messages[0] and "Day 2" in text(after)
 
 switched = answer("1 day in Bigcity, 2 people, $300 for everything, from 20 Dec", earlier="2 days in Testville")
 assert "1 day in Bigcity" in switched.messages[0], switched.messages[0]  # the latest message wins
@@ -101,7 +100,7 @@ assert "lost track" in answer("2 adults, $800 for everything, from 20 Dec").mess
 
 # A full request: opening message, one message per day, closing message.
 reply = answer(FULL)
-assert not reply.asked and len(reply.messages) == 3, reply.messages
+assert len(reply.messages) == 3, reply.messages
 head, day1, tail = reply.messages
 assert "Where to stay: Testville" in head and "Mill Hostel" in head
 assert "checkin=2026-12-20" in head and "checkout=2026-12-21" in head and "adults=2" in head and "price_max=135&currency=USD" in head and "selected_currency=USD" in head
@@ -109,7 +108,7 @@ assert "You choose the place" in head and "budget USD 300 for the whole trip" in
 assert "Day 1 · Sun 20 Dec · Testville" in day1
 assert "**9:00 · Big Tower** (famous, but worth it)" in day1 and "Hours (guide): Daily 09:00-18:00" in day1
 assert "Price (guide): 5 coins" in day1
-assert "travelmode=walking" in day1 and "Free time" in day1 and "Back to your stay" in day1
+assert "!3e2" in day1 and "/@10.00" in day1 and "Free time" in day1 and "Back to your stay" in day1
 assert "Gold Plate" not in day1  # splurge does not fit $82 a person a day for food
 assert "Gift Street" in tail and "Gift Street" not in day1 and "Huge Statue" not in text(reply)
 assert "Curry Hut" not in text(reply) and "Gone Grill" not in text(reply) and "horribly overpriced" not in text(reply)
@@ -123,6 +122,25 @@ rows = A.schedule([("Morning", {"lat": 10.0, "lon": 20.0}), ("Lunch", {"lat": 10
 assert [A.clock(r[0]) for r in rows] == ["9:00", "12:00", "14:10", "18:30"], [A.clock(r[0]) for r in rows]
 assert rows[2][4][0] == "Public transport or taxi" and rows[1][4][0] == "Walk"
 assert A.move({"lat": 10, "lon": 20}, {"lat": 10, "lon": 20.01})[2] == 20  # 1.4 km on foot at 4.5 km an hour
+
+# Opening times (feedback from a tester): nobody arrives before a place opens, lunch spots that open late are skipped.
+assert A.opens_at("Daily 10:00-17:00", 1) == 600 and A.opens_at("10AM-6PM", 2) == 600 and A.opens_at("", 1) is None
+assert A.opens_at("Mon-Fri 12:30-15:00 19:30-24:00, Sat Sun 19:30-24:00", 1) == 750
+assert A.opens_at("Mon-Fri 12:30-15:00 19:30-24:00, Sat Sun 19:30-24:00", 5) == 1170
+garden = {"lat": 10.0, "lon": 20.0, "hours": "Daily 10:00-17:00"}
+cafe = {"lat": 10.0, "lon": 20.005, "hours": "Mon-Fri 12:30-15:00, Sat Sun 19:30-24:00"}
+rows = A.schedule([("Morning", garden), ("Lunch", cafe)], weekday=1)
+assert [A.clock(r[0]) for r in rows] == ["10:00", "12:30"], [A.clock(r[0]) for r in rows]
+assert A.opens_too_late(cafe, "Lunch", 5) and not A.opens_too_late(cafe, "Lunch", 1)
+split = {"lat": 10.0, "lon": 20.0, "hours": "Tue–Sat 12:00–15:30 & 19:00–22:30, closed Mon"}
+assert A.next_open(split["hours"], 4, 18 * 60 + 30) == 19 * 60 and A.next_open(split["hours"], 4, 13 * 60) == 13 * 60
+assert A.next_open(split["hours"], 0, 12 * 60) is None and A.next_open("Daily 10:00-17:00", 2, 18 * 60) == -1
+assert A.opens_too_late({"hours": "Daily 10:00-17:00"}, "Evening", 2) and A.next_open("10AM-6PM", 1, 9 * 60) == 600
+# "No crowds" skips places the guide calls busy, unless locals are the crowd.
+quiet_places = [dict(p, fame=0, kind="eat", tier=None, edited=None, hours="") for p in (
+    {"name": "Food Hall", "text": "A gourmet food court with 40 kiosks."},
+    {"name": "Tasca", "text": "Always crowded with locals at lunch."})]
+assert A.score(quiet_places[0], [], quiet=True) < A.score(quiet_places[1], [], quiet=True)
 
 # Must-sees: kept even when the guide warns, with the warning, a timing tip and a quieter option.
 must = answer(FULL + ", must see the Huge Statue and Atlantis")
@@ -218,15 +236,37 @@ async def chat(text):
     return sent
 
 
-sent = asyncio.run(chat("@trips 2 days in Testville"))
-assert isinstance(sent[0], A.ChatAcknowledgement) and "I still need" in sent[1].content[0].text and len(sent) == 2
-assert storage["asked:someone"]["text"] == "2 days in Testville"
 A.SEPARATE_MESSAGES = False
-sent = asyncio.run(chat("from 20 Dec, 2 adults, $400 for everything"))
+sent = asyncio.run(chat("@trips 2 days in Testville"))
+assert isinstance(sent[0], A.ChatAcknowledgement) and len(sent) == 2
 plan = sent[1].content[0].text
 assert "\n\n“" in plan and not A.re.search(r"[^\n]\n[^\n]", plan), plan[:300]  # no line gets merged into the one above
-assert len(sent) == 2 and "Day 2" in plan and "Skip or watch out" in plan and "\n---\n" in plan, [m.content[0].text[:40] for m in sent[1:]]
-assert storage["asked:someone"] == {} and "simple patterns" in logged[-2]
+assert "Day 2" in plan and "Skip or watch out" in plan and "\n---\n" in plan and "Trip page for your group" in plan
+meta = sent[1].content[1].metadata
+assert meta["card_kind"] == "custom" and meta["card_protocol_version"] == "1" and "simple patterns" in logged[-2]
+card = json.loads(meta["card_payload"])
+assert A.depth(card) <= 8 and len(meta["card_payload"].encode()) < 64_000, A.depth(card)
+assert storage["trip:someone"]["text"] == "2 days in Testville"
+saved_trip = A.unpack(storage["trip:someone"]["trip"])
+assert saved_trip["ti"] == "Testville" and len(saved_trip["days"]) == 2
+
+# Buttons: JSON from a direct chat, or the planner's words, change the saved plan.
+sent = asyncio.run(chat('{"action": "people", "people": "4"}'))
+assert "For 4 people" in sent[1].content[0].text and "button people" in logged[-2]
+sent = asyncio.run(chat("Make it cheaper please"))
+assert "Made cheaper on request: budget and mid-range places only" in sent[1].content[0].text, sent[1].content[0].text[:600]
+assert A.read_action("Running late, day 2") == {"action": "late", "day": "2"}
+assert A.read_action("3 days in Rome") is None and A.read_action("from 20 Dec")["action"] == "details"
+sent = asyncio.run(chat('{"action": "late", "day": "1"}'))
+assert json.loads(sent[1].content[1].metadata["card_payload"])["root"]["children"][1]["name"] == "at"
+sent = asyncio.run(chat('{"action": "late_preview", "day": "1", "at": "0", "minutes": "30"}'))
+review = json.loads(sent[1].content[1].metadata["card_payload"])
+assert sent[1].content[1].metadata["card_kind"] == "review" and review["approve_cta"]["selection"]["action"] == "late_apply"
+sent = asyncio.run(chat('{"action": "late_apply", "day": "1", "at": "0", "minutes": "30"}'))
+assert "New times for Day 1" in sent[1].content[0].text
+assert asyncio.run(chat('{"action": "late_keep"}'))[1].content[0].text == "Kept your plan as it was."
+storage.clear()
+assert "expired" in asyncio.run(chat('{"action": "cheaper"}'))[1].content[0].text
 A.get_json = offline
 A.read_pages.cache_clear()
 assert "busy right now" in asyncio.run(chat(FULL))[1].content[0].text
@@ -251,4 +291,16 @@ assert len(sent_body["hashed_person_id"]) == 26 and b"agent1someone" not in ping
 A.urllib.request.urlopen = lambda request, timeout: (_ for _ in ()).throw(OSError("down"))
 sent = asyncio.run(chat("hello"))
 assert sent[1].content[0].text and "failed" in logged[-1]
+# Running late: slack and free time absorb a delay first; a long one drops the afternoon stop to keep dinner.
+day = {"n": 1, "dt": "", "c": "X", "fr": {"at": 920, "m": 195}, "home": {"a": "X", "la": 0, "lo": 0, "mv": ["Walk", 1, 10]}, "s": [
+    {"n": "A", "w": "Morning", "t": 540, "l": 660, "mv": 0, "la": 0, "lo": 0},
+    {"n": "B", "w": "Lunch", "t": 690, "l": 765, "mv": ["Walk", 1, 20], "la": 0, "lo": 0.01},
+    {"n": "C", "w": "Afternoon", "t": 800, "l": 920, "mv": ["Walk", 1, 25], "la": 0, "lo": 0.02},
+    {"n": "D", "w": "Evening", "t": 1140, "l": 1230, "mv": ["Walk", 1, 15], "la": 0, "lo": 0.03}]}
+new, dropped = A.shift_day(day, 0, 30)  # the 10 minutes of slack before B and C soak up part of it
+assert [x["t"] for x in new["s"]] == [540, 710, 810, 1140] and dropped is None and new["fr"]["m"] == 185, new
+new, dropped = A.shift_day(day, 1, 300)
+assert dropped == "C" and [x["n"] for x in new["s"]] == ["A", "B", "D"], new
+assert A.unpack(A.pack({"a": "Lisboa ç", "b": [1, 2]})) == {"a": "Lisboa ç", "b": [1, 2]}
+assert A.depth({"root": {"children": [{"items": [{"children": [{"type": "text"}]}]}]}}) == 5
 print("all checks passed")

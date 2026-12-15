@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skip the Traps · trip plan</title>
+<meta name="description" content="A timed trip plan that skips the tourist traps. Every stop is quoted from Wikivoyage.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif&family=Space+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<style>
+:root{--bg:#14110F;--ink:#F2EFE8;--mute:#A39E95;--line:#2A2622;--panel:#1B1815;--blue:#6FA8F5;--blue2:#B5D4F4;--red:#E0705A;
+  --serif:"Instrument Serif",Georgia,serif;--sans:"Space Grotesk",system-ui,sans-serif}
+*{box-sizing:border-box}
+html{background:var(--bg);color:var(--ink);font-family:var(--sans);-webkit-text-size-adjust:100%}
+body{margin:0;line-height:1.5}
+a{color:var(--blue)}
+a:focus-visible,button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.caps{font-variant-caps:all-small-caps;letter-spacing:.06em;font-variant-numeric:tabular-nums}
+.num{font-variant-numeric:tabular-nums}
+.wrap{max-width:1240px;margin:0 auto;padding:0 20px}
+header.hero{position:relative;min-height:46vh;display:flex;align-items:flex-end;overflow:hidden;border-bottom:1px solid var(--line)}
+.hero .pan{position:absolute;inset:0;background-size:cover;background-repeat:no-repeat;background-position:0% 50%;opacity:.55}
+.hero .shade{position:absolute;inset:0;background:linear-gradient(to top,var(--bg) 8%,rgba(20,17,15,.35) 70%,rgba(20,17,15,.2))}
+.hero .wrap{position:relative;padding-bottom:28px;width:100%}
+.brand{position:absolute;top:18px;left:20px;font-size:13px;color:var(--mute)}
+.brand b{color:var(--ink);font-weight:500}
+h1{font-family:var(--serif);font-weight:400;font-size:clamp(56px,11vw,128px);line-height:.92;margin:0}
+h1 em{display:block;font-style:normal;color:var(--mute);font-size:.36em;line-height:1.2;margin-top:6px}
+.facts{margin-top:14px;font-size:15px;color:var(--ink)}
+.facts span+span:before{content:" · ";color:var(--mute)}
+.trust{color:var(--mute);font-size:14px;margin:18px 0 0}
+.assume{margin:8px 0 0;font-size:14px;color:var(--blue2)}
+.layout{display:grid;grid-template-columns:minmax(0,1fr);gap:28px;padding-top:24px}
+@media(min-width:1000px){.layout{grid-template-columns:minmax(0,1fr) 440px}.side{position:sticky;top:16px;align-self:start}}
+section{margin:0 0 36px}
+h2{font-family:var(--serif);font-weight:400;font-size:34px;margin:0 0 12px;line-height:1.1}
+.label{font-size:13px;color:var(--mute)}
+.swaps{display:grid;gap:10px}
+.swap{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.swap>div{padding:14px 16px}
+.swap .skip{border-right:1px solid var(--line)}
+.swap .skip .label{color:var(--red)}
+.swap .go .label{color:var(--blue)}
+.swap .n{font-weight:500;margin:2px 0}
+.swap q{font-family:var(--serif);font-size:19px;line-height:1.3;quotes:"“" "”"}
+@media(max-width:640px){.swap{grid-template-columns:1fr}.swap .skip{border-right:0;border-bottom:1px solid var(--line)}}
+.today{border:1px solid var(--blue);border-radius:6px;padding:18px;margin:0 0 28px}
+.today .leave{font-size:clamp(34px,7vw,52px);font-weight:700;color:var(--blue);line-height:1}
+.today .row{display:flex;gap:24px;flex-wrap:wrap;margin-top:12px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px}
+.tabs button{font:inherit;font-size:14px;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:4px;padding:8px 12px;cursor:pointer}
+.tabs button[aria-selected=true]{border-color:var(--blue);color:var(--blue)}
+.dayhead{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.ribbon{position:relative;height:46px;margin:14px 0 6px;border-bottom:1px solid var(--line)}
+.ribbon .blk{position:absolute;top:6px;height:24px;border-radius:3px;background:var(--blue);transform-origin:left;color:#14110F;font-size:11px;font-weight:500;padding:4px 5px;overflow:hidden;white-space:nowrap}
+.ribbon .blk.food{background:var(--blue2)}
+.ribbon .mv{position:absolute;top:17px;height:2px;background:var(--mute)}
+.ribbon .free{position:absolute;top:6px;height:24px;border:1px dashed var(--mute);border-radius:3px;color:var(--mute);font-size:11px;padding:4px 5px;white-space:nowrap;overflow:hidden}
+.ticks{position:relative;height:16px;font-size:11px;color:var(--mute)}
+.ticks span{position:absolute;transform:translateX(-50%)}
+@media(prefers-reduced-motion:no-preference){.ribbon.grow .blk,.ribbon.grow .mv{animation:grow .7s ease-out both}}
+@keyframes grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+#map{height:360px;border-radius:6px;border:1px solid var(--line);background:#0e0d0c;margin:10px 0 6px}
+@media(min-width:1000px){#map{height:calc(100vh - 32px)}}
+.pin{width:26px;height:26px;border-radius:50%;background:var(--blue);color:#14110F;font:700 13px var(--sans);display:flex;align-items:center;justify-content:center;border:2px solid #14110F}
+.pin.home{background:var(--ink)}
+.leaflet-container{font-family:var(--sans);background:#0e0d0c}
+.dark{filter:invert(1) hue-rotate(180deg) brightness(.8) contrast(.9) saturate(.6)}
+.leaflet-control-attribution{background:rgba(20,17,15,.8)!important;color:var(--mute)!important}
+.leaflet-control-attribution a{color:var(--blue2)!important}
+@media(prefers-reduced-motion:no-preference){.route{transition:stroke-dashoffset 1.6s ease-out}}
+.stop{display:grid;grid-template-columns:minmax(0,1fr) 168px;gap:16px;border-top:1px solid var(--line);padding:18px 0}
+@media(max-width:640px){.stop{grid-template-columns:1fr}.stop .pic{order:-1}}
+.stop .time{font-size:15px;font-weight:500}
+.stop .time b{display:inline-flex;width:22px;height:22px;border-radius:50%;background:var(--blue);color:#14110F;align-items:center;justify-content:center;font-size:12px;margin-right:8px}
+.stop q{display:block;font-family:var(--serif);font-size:clamp(24px,3.4vw,32px);line-height:1.15;margin:8px 0 6px;quotes:"“" "”"}
+.stop .name{font-size:17px;font-weight:500}
+.tag{display:inline-block;font-size:12px;border:1px solid var(--blue2);color:var(--blue2);border-radius:3px;padding:1px 6px;margin-left:8px;vertical-align:2px}
+.tag.fam{border-color:var(--mute);color:var(--mute)}
+.read{font-size:13px;color:var(--mute);margin-top:8px}
+.tip{font-size:14px;color:var(--blue2);margin:6px 0 0}
+.pic{position:relative;aspect-ratio:4/5;border-radius:6px;overflow:hidden;background:#0e0d0c;border:1px solid var(--line)}
+.pic img{width:100%;height:100%;object-fit:cover;display:block}
+.pic .dot{position:absolute;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:var(--blue);border:2px solid #14110F}
+.pic small{position:absolute;left:6px;bottom:4px;font-size:10px;color:var(--mute);background:rgba(20,17,15,.75);padding:0 4px;border-radius:2px}
+.leg{font-size:14px;color:var(--mute);padding:4px 0 4px 30px;border-left:2px dotted var(--line);margin-left:10px}
+.freerow{font-size:14px;color:var(--ink);padding:14px 0;border-top:1px solid var(--line)}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.btn{font:inherit;font-size:14px;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:4px;padding:9px 13px;cursor:pointer;text-decoration:none;display:inline-block}
+.btn.main{background:var(--blue);border-color:var(--blue);color:#14110F;font-weight:500}
+.weather{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin-top:8px}
+.weather>div{border:1px solid var(--line);border-radius:4px;padding:8px 10px;font-size:14px}
+ul.plain{padding-left:18px;margin:6px 0}
+footer{border-top:1px solid var(--line);padding:22px 0 40px;color:var(--mute);font-size:13px}
+.empty{min-height:80vh;display:flex;flex-direction:column;justify-content:center}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+</head>
+<body>
+<main id="app"><div class="wrap empty"><h1>Skip the Traps<em>Loading your plan…</em></h1></div></main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script>
+"use strict";
+const AGENT = "https://asi1.ai/ai/skipthetraps";
+const SAMPLE = "https://siddkumdev.github.io/skip-the-traps/#t=tVntjtvGFX2VAYGs1wil5ackKlgEu_5KAm_jeDfOjyAwRuRImoji0BxSshy4MPoK_dsCRQu0CND-6xvsm_hJeu6QkrharWy3DWDv8mNIzpx77rnnzv5iLayha1ultIbWU6lHKrNsK7GGgW3luTX0bGtmDcc81cK2dIlBnuP1O47bcT0MHFW48v3lQ-banuOwsSpYORVsOVWpYGUhc4zh2hr--BPG8mzzDfaDnMmFWvGJYOc8y0TRzbMJBs8VxjxX1WTKdJ7Kcsj4SFUlM9_wQ8ZZJifTcvMlXfKVzXiWmBEDDwNyUWh8gbOEr8y4sVKJjdnwTOeqKM3oUsYzUeouu1Tsa5bTWcJGVTIR9f25TDp4ANPLUx4LzUrFBC-7BA5f0Yp-sTKDXHILlLgNZT0UY3qOY1upNex7-L3EkAtVZNIsuoXLuSp5JmOesie8SESmcfsVbp-xqUxwziZiTpMY4VqqaNyYL1RVyFJYJlSWFnSUcmvoD7p9d4AppgC1E3XdYBCFtjXFoIdcpivmOkPH6bh9_MQjiLb1KCOYYsHe_-GfADup0lLbLJE6VlVWagPnTCa4pkUmVaENWLqsMLWS5ipqMAIcLsEi67so8AOnj1M5X78_odCwR3hnytkzhShf_xrTolkimMGBd3_ODRtATqBV5sSgt7bBsR_WOA68sMbxaZXF0wbF5wKEqLCEUrBLHhd8jnkplij2YCp5ojZo5iqvUl4wg6G-V0eZyYzl3BzhNaMUYR8Xam6I5g7KaSfG26pidTgAoEk7AG7Qb0XA8ZoIXKis87iQzPWGPmIQIgbMjejYC3BsY_olu6yy9sUmSIhN4LBjnueilG9EYbM5l5nNljITJh6J0KIo7zfhWIdiHYMG1x-tH3g6s2y3GyB3f9pBeRCEBuWo16B8Ni5FkSnDaYO00loqdlnyUpqLhOt5JdOSUHQHkcO4Nsg9ApbX_7j-G2IgKPwpO14fNE_ft5ks2bIZT4thBQi6RP5OqxED82QKHML-Gvj9VA_6Xgtpz_NqpBvUdtD4LvDdIBxsiIlJxlzVq2o4-M2zJztYOd3Qdm9h5br9mpKu12ty-9FCtHIbbzWUf17h_5ahGzJSTkgCApAUm_tMjceiwFsQU2AK-HGLTufyNe4hc4qymlSItc2-zhLJs1oIH_BcsBcC6oHnxqlhp95BboejQS9qIRdGg1scdQxH_Q1HibU1R1sXtvx061owqrCEkqWUoV-Qpnihue53YpqUgLKQ9rPjC4Tac9z-_a2EeB_grQPetmOBo3FhDX-xsLSatnjIHYRvsRY1F-YOUZTLolDsLC1VGwFnEGwRCPtRtJskISXJW4p4ZqriTdn375T9MGhk39kr-88K5AY3AqXm178WsVxr1NVUauTCJJNjSbpDEvWG25CbmEhAmVLIBWW_rPNmJCZAk-6BHDWF72m8eQkFXGYHU8fph9vV-z0_Opg5URQ5jtfOnLIy2v0QBewbpa9_ZV_b7BlNF1dTWpmghdnNrOyGujy1KehexwlROG328CFzwlbW3VJ-r4Ey2qP8D6Y8RyH5N7v-C7sQmjcoPilAdbaQYolSVYitwIxxvcIFOWYrVVHaiWKB-6IojP7TYxjGkwXVw8Pp4_Za6AWb3Hn_7o-b7MGx49zWdVxuK_sB9jf-YI0c84MBOw5dpx8Fbtjr329VzG2G9Pao1cCtUYx8Z7-yN196wIFVApW-pe1U0QyQ8XoIm0K7dVUsQMiELXghVaXhl4py-qriM1HbBBpUZYkoJgqFitRMFUb_bZxkatEcG_ulEqK9ucIUWG6-t8Ib9WEiR4M2k72WkgFqI1dOHQ13sBWseCrTBFNgfboBJm4u9NhRPWUYAfOhW_4m8D0vcu7UKN8Ob5cLd10unL3l4jEvVEr5dIkqwNnT6o28SefarMDXTDlRdpUbw7itB8bxQg8gtQhSKucjoxjQGK5LkaJqf4DP_UELRKfnb8uBgbBvFN_f8vb3Rtudk9p6f5zvOKzfRE7S757zP-r3s2qUyrjl_qlx4K-lZftdNC3hRtP9XU0PPqjpvWivpp-9qkRSke0E4c8mFX4-lQvwva3s-Mfh6SkHMD1uHolNfpnMkuVqI-PZVjAPkt_z_BYGkXtQxHseiDvYic0nKW7baz_h8xGsSrVtV7Y-pjOCz15OZTylRVPqY2FGh5UuKdXidY_VWvxhgoathfpRv3-jqTFmxXG36b1JW7d_Jyfvpom33x97jT8O7vDHjyEbje09K3KesMs3IsMaT9gLKWRh_OClTBf8RrmvtKjmBJPMAF-aQk0bUGq5xHm7ESEzhdrKnqOTTul1M_aYxxi3-gBRbjAl7Pd2Etw1fi-q6xXVqrpRHGwz_sy0hibtu2jINi0gXXG7AMe0iY12ukFbPjcUdB3fR3PofFIw3D3B-KCiwhyMUZTekM96IbPp2mM9E8VYxC1BTfEMJmwqDmeTlGtNbK07qxKBQGjMCXG6nJJHWC-SgsSLeCr0mt_E43t6HSMeoxRSju9WsASJM2uzu--0e_ZedNCN3dnVeTeAuqmuQeOO_fA3U9cdxxzsqmv4X6vrzxVS5659kisywpt7E3OP4lE_dVN_VIpGuWwGGfV5VBUqr3toDI1VpiVCi6Sj4WNZaCPQHyXGTs_bRhG0HLhtkXIotzoepRU71tUcBEETXF81acaOl6blu7_tqbzd_An9KPDc3poBVyqXHJqAGX6DJck5gXT9VyBBlahBoO8f2lo5JPdXfASBo1ZFs8dwyRAxtZV75LeeIvQzwJrBgKOfJSedUQ8aV1IjZw5Jei_q91pouQ3lryqxtm2NiXZ71IQeMSNO5J69rUi1h8DDpUojcheGXDfNtfuJyfORxvmC1Jv9Dv2Z6eQJqAeKBKFB6SuY4q2gN7JQyITMmY6nCqavYWa9CWXjFdm9Ev2-rju8pSrSBIqS8mJCzI0VKkRce-Qxmyp01B3Y8SUgV9woETFZ4VF8x5SIhUC5TcVBE41YtP1fFPWbjZTbVQCsHNxS9V4YhWG0hrYGZYsFc3x27PZ7gxADBwN_f-Pi7bPNwVrk_b0if8YueHH9r1LOTT9N9gRet8H-UnBjilvbK6NVDSpHFA9zs2U3PNcL7uRmeIub_i43w_3cvFhvN38KScMDCr_2z4Pfzj_3MAGf_DO-rJdGvfVM5vQhoxdyoVLJvlKIArucrdg5L5pgfJsB9WLORB2_G6I8ImJv99xNh8PrHjCHUwZqKQLGTNHsWljcRK2_-K1mV3IkIP4bYXohJjgvJN7Qijwfj2Uq8ZoExbycotKfV0lCZpyRsarpsIEmau_fDvrgwgzIgqP1ymeE0vt3f7qiTWC8AUjlun5vyucyM5-ZC3jjurMVJA34Ue9HkAdGPUCpic2eaLkVCETqNadB_AsDkHgdi9wkO3Apmx6CBtK2IrUaVJfwq2kcEeOshP1EQ83u6Yb-mv4mc49lGDkVaAbr_W2aV84L8pspvXyzKaXfv_v7-3d_Bhr7ojlkWPb_LZb0HcKziAnQxhbQhZKvDLluuIXbVBav1zw4F8nROWCbjWmF9Z7Tun82GqDU3JR7Dj1EwYyb3eiRSDqAojPaPGui2GwepWltC5vtEfNHpPUenCEivOOMTIw1LctcD09OlstlF1McZaNurOYn-qSe8GeeQ1P-zHuAo_ptJ5Sh-kvoYzyT2en2r0lH5pKqyu213lH9Z5lT78iA-HLOX5_CyR3FFYpyFq9Ov798iOW2ZzFSCu-d1NMQ5FKRDfSS7rScp19qfVpP7fNmYp_X0zr6yAlNClXlLzfTytRLA_Gp29xZb6ecOkdaUMUSycsbs4V6vf0P";
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const app = document.getElementById("app");
+
+// Build DOM without innerHTML: every string from the plan is shown as text.
+function el(tag, attrs, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === false || v == null) continue;
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (k === "href" || k === "src") { if (/^https:\/\//.test(v) || v.startsWith("#") || v.startsWith("blob:") || v.startsWith("data:")) node.setAttribute(k, v); }
+    else node.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) node.append(kid.nodeType ? kid : String(kid));
+  return node;
+}
+const clock = m => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
+const hours = m => `${Math.round(m / 30) / 2} h`;
+const filePath = (name, w) => `https://en.wikivoyage.org/wiki/Special:FilePath/${encodeURIComponent(name.replace(/ /g, "_"))}?width=${w}`;
+const fmtDate = (iso, opts) => new Date(iso + "T12:00:00").toLocaleDateString("en-GB", opts || { weekday: "short", day: "numeric", month: "short" });
+const addDays = (iso, n) => { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+const mode = how => how === "Walk" ? "walking" : "transit";
+const dirs = (a, b, how) => `https://www.google.com/maps/dir/?api=1&origin=${a.la},${a.lo}&destination=${b.la},${b.lo}&travelmode=${mode(how)}`;
+
+async function unpack(text) {
+  const b64 = text.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((text.length + 3) % 4);
+  const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return JSON.parse(await new Response(stream).text());
+}
+
+function readHash() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  return { t: p.get("t"), d: +p.get("d") || 1, today: p.get("today") === "1" };
+}
+
+function emptyPage(message) {
+  app.replaceChildren(el("div", { class: "wrap empty" },
+    el("h1", {}, "Skip the Traps", el("em", {}, "Trip plans that skip the tourist traps.")),
+    el("p", { class: "trust" }, message || "This page shows a plan made by the Skip the Traps agent. Ask it for a trip, then open the link it sends."),
+    el("div", { class: "btns" },
+      el("a", { class: "btn main", href: AGENT }, "Plan a trip on ASI:One"),
+      SAMPLE.startsWith("http") ? el("a", { class: "btn", href: SAMPLE.slice(SAMPLE.indexOf("#")) }, "See a sample plan") : null)));
+}
+
+let trip, map, layers, current = 1;
+
+async function start() {
+  const h = readHash();
+  if (!h.t) return emptyPage();
+  try { trip = await unpack(h.t); } catch (e) { return emptyPage("This link looks cut off. Copy the whole link from the chat and try again."); }
+  current = Math.min(Math.max(h.d, 1), trip.days.length);
+  render(h.today);
+}
+
+function render(forceToday) {
+  const t = trip, first = t.days[0];
+  const facts = [`${t.d} day${t.d > 1 ? "s" : ""}`, `${t.pp} ${t.pp === 1 ? "person" : "people"}${t.k ? " with kids" : ""}`];
+  if (t.st) facts.push(`${fmtDate(t.st, { day: "numeric", month: "short" })} – ${fmtDate(addDays(t.st, t.d - 1), { day: "numeric", month: "short", year: "numeric" })}`);
+  if (t.bu) facts.push(t.bu);
+  document.title = `${t.d} days in ${t.ti}, minus the traps`;
+  const pan = el("div", { class: "pan", role: "img", "aria-label": `${t.ti} panorama` });
+  if (t.ban) pan.style.backgroundImage = `url("${filePath(t.ban, 2000)}")`;
+  const hero = el("header", { class: "hero" }, pan, el("div", { class: "shade" }),
+    el("div", { class: "brand caps" }, el("b", {}, "Skip the Traps"), " · trip plan"),
+    el("div", { class: "wrap" },
+      el("h1", {}, t.ti, el("em", {}, "minus the traps")),
+      el("div", { class: "facts caps" }, facts.map(f => el("span", {}, f))),
+      el("p", { class: "trust" }, "Every stop is quoted from Wikivoyage, written by travellers. Nothing sponsored, nothing invented. Times are estimates with slack built in."),
+      t.as && t.as.length ? el("p", { class: "assume" }, "Assumed: " + t.as.join("; ") + ". Change these in the chat.") : null));
+
+  const main = el("div", {}), side = el("aside", { class: "side" }, el("div", { id: "map", role: "region", "aria-label": "Map of the day" }));
+  const today = todayCard(forceToday);
+  if (today) main.append(today);
+  if (t.sw && t.sw.length) main.append(swapSection());
+  main.append(el("section", { id: "days" }));
+  main.append(staySection(), beforeSection(), skipSection());
+
+  app.replaceChildren(hero, el("div", { class: "wrap layout" }, main, side),
+    el("footer", {}, el("div", { class: "wrap" },
+      el("p", {}, "Places, quotes, hours and prices: ", t.src.map((n, i) => [i ? ", " : "", el("a", { href: "https://en.wikivoyage.org/wiki/" + encodeURIComponent(n.replace(/ /g, "_")) }, n)]), " on Wikivoyage, CC BY-SA. Photos: Wikimedia Commons. Map: © OpenStreetMap contributors. Weather: Open-Meteo."),
+      el("p", {}, "Made by ", el("a", { href: AGENT }, "Skip the Traps"), " on ASI:One. Check opening hours before you go. ",
+        t.st ? el("a", { href: "#", onclick: e => { e.preventDefault(); const p = new URLSearchParams(location.hash.slice(1)); p.set("today", "1"); location.hash = p.toString(); } }, "Preview today mode") : null))));
+  buildMap();
+  showDay(current);
+  if (t.ban && !reduce) addEventListener("scroll", () => { pan.style.backgroundPosition = `${Math.min(100, scrollY / 6)}% 50%`; }, { passive: true });
+  loadWeather();
+}
+
+function swapSection() {
+  return el("section", {}, el("h2", {}, "Skip this, go here"),
+    el("div", { class: "swaps" }, trip.sw.map(p => el("div", { class: "swap" },
+      el("div", { class: "skip" }, el("div", { class: "label caps" }, "Skip"), el("div", { class: "n" }, p.skip.n), el("q", {}, p.skip.q)),
+      p.go ? el("div", { class: "go" }, el("div", { class: "label caps" }, `Go instead · ${p.go.km} km away`), el("div", { class: "n" }, p.go.n), el("q", {}, p.go.q))
+           : el("div", { class: "go" }, el("div", { class: "label caps" }, "The guide's warning"), el("div", { class: "read" }, "No good alternative close by."))))));
+}
+
+function ribbon(day) {
+  const start = Math.min(540, day.s[0].t - 30), end = Math.max(1320, day.s[day.s.length - 1].l + 30), span = end - start;
+  const pos = m => `${((m - start) / span) * 100}%`, wid = m => `${(m / span) * 100}%`;
+  const box = el("div", { class: "ribbon grow", role: "img", "aria-label": "The day from start to finish: stops, moves and free time" });
+  day.s.forEach((s, i) => {
+    if (s.mv) box.append(el("div", { class: "mv", style: `left:${pos(s.t - s.mv[2] - 10)};width:${wid(s.mv[2])}` }));
+    if (s.w === "Evening" && day.fr && day.fr.m > 20) box.append(el("div", { class: "free", style: `left:${pos(day.fr.at)};width:${wid(day.fr.m)}` }, "free"));
+    box.append(el("div", { class: "blk" + (s.k === "eat" || s.k === "drink" ? " food" : ""), style: `left:${pos(s.t)};width:${wid(s.l - s.t)}`, title: `${clock(s.t)} ${s.n}` }, `${i + 1} ${s.n}`));
+  });
+  const ticks = el("div", { class: "ticks num" });
+  for (let m = Math.ceil(start / 180) * 180; m <= end; m += 180) ticks.append(el("span", { style: `left:${pos(m)}` }, clock(m)));
+  return [box, ticks];
+}
+
+function showDay(n) {
+  current = n;
+  const day = trip.days[n - 1], holder = document.getElementById("days");
+  const tabs = el("div", { class: "tabs", role: "tablist", "aria-label": "Days" }, trip.days.map(d =>
+    el("button", { role: "tab", "aria-selected": d.n === n ? "true" : "false", onclick: () => { const p = new URLSearchParams(location.hash.slice(1)); p.set("d", d.n); history.replaceState(null, "", "#" + p); showDay(d.n); } },
+      `Day ${d.n}${d.dt ? " · " + fmtDate(d.dt, { weekday: "short", day: "numeric" }) : ""}`)));
+  const body = el("div", { role: "tabpanel" },
+    el("div", { class: "dayhead" }, el("h2", {}, `Day ${n}${day.dt ? ", " + fmtDate(day.dt, { weekday: "long", day: "numeric", month: "long" }) : ""}`), el("span", { class: "label caps" }, day.c)),
+    ribbon(day));
+  day.s.forEach((s, i) => {
+    if (s.w === "Evening" && day.fr) body.append(el("div", { class: "freerow" }, el("span", { class: "caps" }, `${clock(day.fr.at)} · free time, about ${hours(day.fr.m)}`), " Rest, wander, or catch up if you are running late."));
+    if (s.mv) body.append(el("div", { class: "leg" }, `↓ ${s.mv[0]} · ${s.mv[1]} km · about ${s.mv[2]} min · `, el("a", { href: dirs(day.s[i - 1], s, s.mv[0]) }, "Directions")));
+    body.append(stopCard(s, i, day));
+  });
+  const last = day.s[day.s.length - 1], home = day.home;
+  body.append(el("div", { class: "leg" }, `↓ Back to your stay in ${home.a} · ${home.mv[0].toLowerCase()} · about ${home.mv[2]} min · `, el("a", { href: dirs(last, home, home.mv[0]) }, "Directions")));
+  body.append(el("div", { class: "btns" },
+    el("a", { class: "btn main", href: "https://www.google.com/maps/dir/" + day.s.concat([home]).map(p => `${p.la},${p.lo}`).join("/") + "/" }, "Open the day in Google Maps"),
+    el("a", { class: "btn", href: whatsapp(day) }, "Send this day on WhatsApp"),
+    trip.st ? el("button", { class: "btn", onclick: () => calendar(day) }, "Add day to calendar") : null));
+  // On phones the map sits under the ribbon; on wide screens it stays fixed beside the plan.
+  const mapEl = document.getElementById("map");
+  if (matchMedia("(max-width: 999px)").matches) body.insertBefore(mapEl, body.children[3]);
+  else document.querySelector(".side").append(mapEl);
+  holder.replaceChildren(tabs, body);
+  if (map) map.invalidateSize();
+  drawDay(day);
+  photos(holder);
+}
+
+function stopCard(s, i, day) {
+  const meal = { Lunch: "Lunch", Evening: "Dinner or drinks" }[s.w];
+  const tag = s.b ? el("span", { class: "tag caps" + (s.b.includes("famous") ? " fam" : "") }, s.b) : null;
+  const read = [`leave ${clock(s.l)}`, `stay ${hours(s.l - s.t)}`, `${Math.abs(s.la).toFixed(3)}° ${s.la >= 0 ? "N" : "S"} ${Math.abs(s.lo).toFixed(3)}° ${s.lo >= 0 ? "E" : "W"}`];
+  if (s.e) read.push(`guide entry ${s.e}`);
+  return el("article", { class: "stop" },
+    el("div", {},
+      el("div", { class: "time num" }, el("b", {}, i + 1), clock(s.t), meal ? ` · ${meal}` : ""),
+      el("q", {}, s.q),
+      el("div", { class: "name" }, s.n, tag),
+      el("div", { class: "read caps" }, read.join(" · ")),
+      s.h ? el("div", { class: "read" }, "Hours (guide): " + s.h) : null,
+      s.p ? el("div", { class: "read" }, "Price (guide): " + s.p) : null,
+      (s.tp || []).map(x => el("p", { class: "tip" }, x))),
+    el("div", { class: "pic", "data-wd": s.wd || "", "data-im": s.im || "", "data-k": s.k, "data-la": s.la, "data-lo": s.lo, "data-n": s.n }));
+}
+
+// Photos load only when they come into view: sights get their guide or Wikidata photo; places to eat get a map of their street.
+const seen = new IntersectionObserver(entries => entries.forEach(e => { if (e.isIntersecting) { seen.unobserve(e.target); fillPic(e.target); } }), { rootMargin: "200px" });
+function photos(root) { root.querySelectorAll(".pic").forEach(p => seen.observe(p)); }
+async function fillPic(box) {
+  const { wd, im, k, la, lo, n } = box.dataset, food = k === "eat" || k === "drink";
+  let file = !food && im ? im : "";
+  if (!food && !file && wd) {
+    try {
+      const r = await fetch(`https://www.wikidata.org/w/api.php?action=wbgetclaims&entity=${encodeURIComponent(wd)}&property=P18&format=json&origin=*`);
+      const c = (await r.json()).claims?.P18?.[0]?.mainsnak?.datavalue?.value;
+      if (typeof c === "string") file = c;
+    } catch (e) {}
+  }
+  if (file) {
+    const img = el("img", { src: filePath(file, 500), alt: n, loading: "lazy" });
+    img.onerror = () => tile(box, +la, +lo, n);
+    box.replaceChildren(img, el("small", {}, "Wikimedia Commons"));
+  } else tile(box, +la, +lo, n);
+}
+function tile(box, la, lo, n) {
+  const z = 16, x = (lo + 180) / 360 * 2 ** z, r = la * Math.PI / 180, y = (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 2 ** z;
+  const img = el("img", { class: "dark", src: `https://tile.openstreetmap.org/${z}/${Math.floor(x)}/${Math.floor(y)}.png`, alt: `Street map around ${n}` });
+  box.style.aspectRatio = "1 / 1";  // a square box shows the whole tile, so the dot lands on the right spot
+  const dot = el("span", { class: "dot", style: `left:${(x % 1) * 100}%;top:${(y % 1) * 100}%` });
+  box.replaceChildren(img, dot, el("small", {}, "© OpenStreetMap"));
+}
+
+function buildMap() {
+  if (!window.L) return;
+  map = L.map("map", { zoomControl: true, attributionControl: true, scrollWheelZoom: false });
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, className: "dark",
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
+  layers = L.layerGroup().addTo(map);
+}
+function drawDay(day) {
+  if (!map) return;
+  layers.clearLayers();
+  const pts = day.s.map(s => [s.la, s.lo]).concat([[day.home.la, day.home.lo]]);
+  const line = L.polyline(pts, { color: "#6FA8F5", weight: 3, opacity: .9, className: "route" }).addTo(layers);
+  day.s.forEach((s, i) => L.marker([s.la, s.lo], { icon: L.divIcon({ className: "", html: `<div class="pin">${i + 1}</div>`, iconSize: [26, 26] }), title: s.n, alt: s.n }).addTo(layers));
+  L.marker([day.home.la, day.home.lo], { icon: L.divIcon({ className: "", html: '<div class="pin home">⌂</div>', iconSize: [26, 26] }), title: "Your stay area" }).addTo(layers);
+  map.fitBounds(L.latLngBounds(pts).pad(.25));
+  const path = line.getElement();
+  if (path && !reduce) {
+    const len = path.getTotalLength();
+    path.style.strokeDasharray = len; path.style.strokeDashoffset = len;
+    requestAnimationFrame(() => requestAnimationFrame(() => { path.style.strokeDashoffset = 0; }));
+    setTimeout(() => { path.style.strokeDasharray = "none"; }, 1800);  // zooming changes the length, so drop the dash after drawing
+  }
+}
+
+function todayCard(force) {
+  if (!trip.st) return null;
+  const now = new Date(), iso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  let day = trip.days.find(d => d.dt === iso);
+  if (!day && !force) return null;
+  day = day || trip.days[0];
+  const mins = force && !trip.days.some(d => d.dt === iso) ? day.s[0].t + 25 : now.getHours() * 60 + now.getMinutes();
+  const at = day.s.findIndex(s => s.l > mins), cur = day.s[at];
+  const box = el("section", { class: "today", "aria-live": "polite" }, el("div", { class: "label caps" }, `Today · Day ${day.n}${force ? " · preview" : ""}`));
+  if (!cur) { box.append(el("h2", {}, "Day done. Head back to your stay.")); return box; }
+  const next = day.s[at + 1], leaveIn = cur.l - mins;
+  let slack = (day.s.length - 1 - at) * 10;
+  if (day.fr && day.fr.at >= mins) slack += day.fr.m;
+  box.append(el("div", { class: "leave num" }, mins < cur.t ? `Arrive ${cur.n} at ${clock(cur.t)}` : `Leave in ${leaveIn} min`),
+    el("div", { class: "row" },
+      el("div", {}, el("div", { class: "label caps" }, "Now"), el("div", {}, `${clock(cur.t)} · ${cur.n}`)),
+      next ? el("div", {}, el("div", { class: "label caps" }, "Next"), el("div", {}, `${clock(next.t)} · ${next.n}`)) : null,
+      el("div", {}, el("div", { class: "label caps" }, "Slack left today"), el("div", { class: "num" }, `about ${slack >= 60 ? hours(slack) : slack + " min"}`))),
+    el("div", { class: "btns" }, el("a", { class: "btn main", href: AGENT }, "Running late? Tell the agent")));
+  return box;
+}
+
+function staySection() {
+  return el("section", {}, el("h2", {}, "Where to stay"), trip.stay.map(s => el("div", {},
+    el("p", {}, el("b", {}, s.a === s.c ? s.a : `${s.a}, ${s.c}`), " is closest to most of your stops."),
+    s.ex ? el("p", { class: "read" }, `The guide's nearest pick: ${s.ex.n}, “${s.ex.q}”`) : null,
+    el("div", { class: "btns" }, el("a", { class: "btn main", href: s.links[0] }, "Search Airbnb"), el("a", { class: "btn", href: s.links[1] }, "Search Booking.com")),
+    el("p", { class: "read" }, "You choose the place. Where you sleep is personal, so this is a search with your dates and budget, not a booking."))),
+    el("p", {}, el("span", { class: "label caps" }, "Money · "), trip.mo));
+}
+
+function beforeSection() {
+  return el("section", {}, el("h2", {}, "Before you go"), el("div", { id: "weather" }),
+    el("div", { class: "btns" },
+      trip.st ? el("button", { class: "btn", onclick: () => calendar(null) }, "Add the whole trip to calendar") : null,
+      el("a", { class: "btn", href: "https://wa.me/?text=" + encodeURIComponent(`${trip.d} days in ${trip.ti}, minus the traps: ${location.href}`) }, "Share the plan on WhatsApp"),
+      el("button", { class: "btn", onclick: e => { navigator.clipboard.writeText(location.href).then(() => { e.target.textContent = "Link copied"; }); } }, "Copy link")));
+}
+
+function skipSection() {
+  if (!trip.sk || !trip.sk.length) return el("div");
+  return el("section", {}, el("h2", {}, "The guide warns"), el("ul", { class: "plain" }, trip.sk.map(s => el("li", { class: "read" }, s))));
+}
+
+function whatsapp(day) {
+  const lines = [`Day ${day.n}${day.dt ? " (" + fmtDate(day.dt) + ")" : ""} in ${day.c}:`].concat(day.s.map(s => `${clock(s.t)} ${s.n}`));
+  const p = new URLSearchParams(location.hash.slice(1)); p.set("d", day.n);
+  return "https://wa.me/?text=" + encodeURIComponent(lines.join("\n") + "\n" + location.href.split("#")[0] + "#" + p);
+}
+
+function calendar(only) {
+  const esc = s => s.replace(/[\\,;]/g, m => "\\" + m).replace(/\n/g, "\\n");
+  const stamp = (iso, m) => iso.replace(/-/g, "") + "T" + String(Math.floor(m / 60)).padStart(2, "0") + String(m % 60).padStart(2, "0") + "00";
+  const ev = [];
+  for (const d of only ? [only] : trip.days) for (const s of d.s) {
+    if (!d.dt) continue;
+    ev.push("BEGIN:VEVENT", `UID:${d.dt}-${s.t}-${Math.random().toString(36).slice(2)}@skipthetraps`, `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}Z`,
+      `DTSTART:${stamp(d.dt, s.t)}`, `DTEND:${stamp(d.dt, s.l)}`, `SUMMARY:${esc(s.n)}`, `DESCRIPTION:${esc("“" + s.q + "” (Wikivoyage)")}`, `GEO:${s.la};${s.lo}`, "END:VEVENT");
+  }
+  const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Skip the Traps//EN", ...ev, "END:VCALENDAR"].join("\r\n");
+  const a = el("a", { href: URL.createObjectURL(new Blob([ics], { type: "text/calendar" })), download: `${trip.ti.replace(/\W+/g, "-")}${only ? "-day-" + only.n : ""}.ics` });
+  document.body.append(a); a.click(); a.remove();
+}
+
+async function loadWeather() {
+  const box = document.getElementById("weather");
+  if (!trip.st) { box.append(el("p", { class: "read" }, "Add dates in the chat to see the weather.")); return; }
+  const s = trip.days[0].s[0], end = addDays(trip.st, trip.d - 1);
+  const ahead = (new Date(trip.st + "T12:00:00") - new Date()) / 864e5;
+  let url, note;
+  if (ahead >= -1 && ahead <= 14) {
+    url = `https://api.open-meteo.com/v1/forecast?latitude=${s.la}&longitude=${s.lo}&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&start_date=${trip.st}&end_date=${end}`;
+    note = "Forecast from Open-Meteo.";
+  } else {
+    const back = iso => (+iso.slice(0, 4) - 1) + iso.slice(4);
+    url = `https://archive-api.open-meteo.com/v1/archive?latitude=${s.la}&longitude=${s.lo}&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=auto&start_date=${back(trip.st)}&end_date=${back(end)}`;
+    note = "Not a forecast: the same dates last year, from Open-Meteo. A real forecast shows here 2 weeks before you go.";
+  }
+  try {
+    const d = (await (await fetch(url)).json()).daily;
+    if (!d || !d.time) throw new Error("no data");
+    box.append(el("div", { class: "weather" }, d.time.map((t, i) => el("div", {},
+      el("div", { class: "label caps" }, `Day ${i + 1}`),
+      el("div", { class: "num" }, `${Math.round(d.temperature_2m_max[i])}° / ${Math.round(d.temperature_2m_min[i])}°`),
+      el("div", { class: "read" }, d.precipitation_probability_max ? `rain ${d.precipitation_probability_max[i]}%` : `rain ${d.precipitation_sum[i]} mm`)))),
+      el("p", { class: "read" }, note));
+  } catch (e) { box.append(el("p", { class: "read" }, "Weather is not available right now.")); }
+}
+
+addEventListener("hashchange", start);
+start();
+</script>
+</body>
+</html>
