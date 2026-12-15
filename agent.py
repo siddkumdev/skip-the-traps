@@ -44,6 +44,7 @@ SMALL_TALK = re.compile(r"^\W*(?:hi|hello|hey|help|start|thanks?|thank you)\b|\b
 TOTAL_SECONDS = 16  # Fetch.ai asks for a finished answer in under 20 seconds, and sending takes a moment too
 MAX_DAYS = 7
 FAMOUS = 40  # Wikipedia languages covering a place; the Colosseum has well over 100
+WELL_KNOWN = 25  # under "no crowds" the AI never sees places this famous (Lisbon Cathedral has 32)
 SEPARATE_MESSAGES = False  # ASI:One shows only the last reply to each message, so send the plan as one
 
 agent = Agent()
@@ -400,7 +401,7 @@ def call_models(system, user, max_tokens, budget, models=MODELS):
             data = json.loads(re.search(r"\{.*\}", reply, re.S)[0])
             if not isinstance(data, dict):
                 raise ValueError("not a JSON object")
-            return data, f"{label} {model}, {time.monotonic() - started:.1f} s"
+            return data, f"{label} {model}, {time.monotonic() - started:.1f} s" + (f" (after {'; '.join(problems)})" if problems else "")
         except Exception as error:
             problems.append(f"{label}: {getattr(error, 'code', type(error).__name__)}")
     return None, "; ".join(problems)
@@ -517,8 +518,10 @@ def load_city(title, wikitext):
     places, text = listings(wikitext, title), wikitext
     if min(sum(p["kind"] == kind for p in places) for kind in ("see", "eat")) < 5:
         districts = re.findall(rf"\[\[({re.escape(title)}/[^|\]#]+)", wikitext)
+        if districts:  # Manhattan also lists "Upper West Side", not "Manhattan/..."; a page of whole boroughs (NYC) has no "City/" links
+            districts += re.findall(r"region\d+name\s*=\s*\[\[([^|\]#]+)", wikitext)
         if districts:
-            for page, body in read_pages(tuple(dict.fromkeys(districts))[:8]).items():
+            for page, body in read_pages(tuple(dict.fromkeys(districts))[:16]).items():
                 places += listings(body, title, page.split("/", 1)[-1])  # a redirect can drop the "City/" part
                 text += "\n" + body
     mark_foreign_food(places, text)
@@ -703,6 +706,8 @@ def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, 
                    and not opens_too_late(p, slot, weekday)
                    and not (quiet and CROWDED.search(p["text"]) and not LOCAL.search(p["text"]))
                    and not (daytime and NIGHT_ONLY.search(p["text"]))]
+        if quiet:  # "no crowds": well-known places only when nothing else is left
+            options = [p for p in options if p["fame"] < WELL_KNOWN] or options
         if hub:  # start the day where there is more to do nearby, not at a lone sight out of town
             options = [p for p in options if sum(q["name"] not in used and q is not p and distance_km(p, q) < 4
                                                  for q in ranked) >= 3] or options
@@ -744,7 +749,7 @@ Unless they ask for famous sights, prefer places the guide says locals love over
 Reply with one JSON object and nothing else, with an entry for every day and only ids from the list:
 {"days": [{"day": 1, "morning": 12, "lunch": 30, "afternoon": 7, "evening": 41}]}"""
 PICK_MODELS = MODELS  # same order as reading: Groq first, ASI:One if it fails
-PICK_LIMIT = 72  # places shown to the AI per plan: Groq's free plan allows 8,000 words-ish (tokens) a minute
+PICK_LIMIT = 96  # places shown to the AI per plan; with short snippets this is about 3,000 tokens, and Groq allows 8,000 a minute
 SLOTS = ("Morning", "Lunch", "Afternoon", "Evening")
 
 
@@ -752,7 +757,7 @@ def pick_stops(said, cities, shares, must, likes, quiet, budget):
     """Ask the AI to fill every day's slots. cities: [(name, allowed places)]. Returns ([{slot: place}] per day, how)."""
     per_city, candidates, listed = max(24, PICK_LIMIT // len(cities)), [], set()
     for name, places in cities:
-        places = [p for p in places if not (quiet and CROWDED.search(p["text"]) and not LOCAL.search(p["text"]))]
+        places = [p for p in places if not (quiet and (p["fame"] >= WELL_KNOWN or CROWDED.search(p["text"]) and not LOCAL.search(p["text"])))]
         caps = {"see": per_city // 2, "eat": per_city // 3, "drink": per_city - per_city // 2 - per_city // 3}
         for place in [p for p in must if p["city"] == name] + sorted(places, key=lambda p: -score(p, likes, quiet)):
             kind = "see" if place["kind"] == "do" else place["kind"]
@@ -767,7 +772,8 @@ def pick_stops(said, cities, shares, must, likes, quiet, budget):
         spans.append(f"day {first} in {name}" if share == 1 else f"days {first}-{len(day_city)} in {name}")
     plan_days_text = "; ".join(s for s, share in zip(spans, shares) if share)
     lines = [f"{i} | {'see' if p['kind'] == 'do' else p['kind']} | {p['city']}: {p['area']} | {p['tier'] or '-'} | "
-             f"{p['name']}{' (very famous)' if p['fame'] >= FAMOUS else ''}: {shorten(p['text'], 90)}"
+             f"{p['name']}{' (very famous)' if p['fame'] >= FAMOUS else ' (famous)' if p['fame'] >= WELL_KNOWN else ''}: "
+             f"{shorten(p['text'], 50)}"
              for i, p in enumerate(candidates, 1)]
     must_text = ", ".join(f"{candidates.index(p) + 1} ({p['name']})" for p in must if p in candidates) or "none"
     user = (f"Traveller's message: {said.strip()}\nPlan: {plan_days_text}\nMust-see: {must_text}\n"

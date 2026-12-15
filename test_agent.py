@@ -268,7 +268,7 @@ def picker(slots):
         if system != A.PICK_PROMPT:
             return None, "no reading model"
         prompts.append(user)
-        ids = {line.split(" | ")[4].split(":")[0].split(" (very")[0]: int(line.split(" | ")[0])
+        ids = {A.re.sub(r" \((?:very )?famous\)$", "", line.split(" | ")[4].split(":")[0]): int(line.split(" | ")[0])
                for line in user.splitlines() if line[:1].isdigit()}
         return {"days": [{"day": 1, **{k: ids.get(v, v) for k, v in slots.items()}}]}, "fake picker"
     return call
@@ -282,6 +282,8 @@ assert "stops picked by fake picker" in good.note and "Gift Street" not in promp
 A.call_models = picker({"morning": 999, "lunch": "x", "afternoon": "Mario", "evening": "Corner Bar"})
 mixed = [s["n"] for s in answer(FULL).trip["days"][0]["s"]]
 assert mixed[-1] == "Corner Bar" and len(mixed) == 4 and mixed[2] != "Mario", mixed  # bad ids and wrong slots are refilled
+answer(FULL + ", no crowds please")
+assert "Big Tower" not in prompts[-1] and "Old Mill" in prompts[-1]  # "no crowds": famous places never reach the AI
 A.call_models = lambda *a, **k: (None, "Groq: 429; ASI:One: TimeoutError")
 failed = answer(FULL)
 assert [s["n"] for s in failed.trip["days"][0]["s"]] == rules_plan and "stops picked by rules (Groq: 429" in failed.note
