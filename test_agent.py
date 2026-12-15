@@ -96,6 +96,9 @@ assert "Nowherestan" in lost.messages[0] and "Day 1" not in text(lost), lost.mes
 cheap = answer("2 days in Testville, low budget")
 assert "a low budget, so cheaper places" in cheap.messages[0] and "You asked for a low budget" in text(cheap), text(cheap)[:400]
 assert A.read_by_rules("must see Sagrada Familia, hate crowds", TODAY)["must_see"] == ["Sagrada Familia"]
+COUNTRY = "== Cities ==\n* [[Testville]]\n* [[Bigcity]]\n== Understand ==\n"
+assert [c[0] for c in A.choose_cities(COUNTRY, 3, "a week, skip testville")] == ["Bigcity"]  # never a city they said to skip
+assert [c[0] for c in A.choose_cities(COUNTRY, 3, "a week, love bigcity")] == ["Bigcity"]
 rules = A.read_by_rules("4 days from 12 Jan, 2 adults, $1,200 for everything", TODAY)
 assert (rules["days"], rules["people"], rules["budget"], rules["currency"], rules["covers"], rules["start"]) == \
     (4, 2, 1200, "USD", "whole trip", date(2027, 1, 12)), rules

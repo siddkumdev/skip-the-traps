@@ -528,10 +528,18 @@ def choose_cities(wikitext, days, said=""):
         geo = re.search(r"\{\{geo\|\s*([-\d.]+)\s*\|\s*([-\d.]+)", body)
         return {"lat": float(geo[1]), "lon": float(geo[2])} if geo else None
 
+    skipped = {p[0] for p in pages if re.search(rf"\b(?:skip|skipping|avoid|not|no|except|without|minus)\s+(?:the\s+)?"
+                                                 rf"{re.escape(p[0].split(' (')[0])}\b", said, re.I)}
+    pages = [p for p in pages if p[0] not in skipped] or pages  # "skip Tokyo" leaves Tokyo out
+    if not pages:
+        return []
     named = [p for p in pages if re.search(rf"\b{re.escape(p[0].split(' (')[0])}\b", said, re.I)]
     first = (named or pages)[0]
     start = spot(first[1])
-    others = [p for p in pages if p != first and p not in named and len(listings(p[1], p[0])) >= 10 and spot(p[1])]
+    def enough(p):  # big cities keep their places on district pages ("Kyoto/Gion"), so count those too
+        return len(listings(p[1], p[0])) >= 10 or len(set(re.findall(rf"\[\[{re.escape(p[0])}/([^|\]#]+)", p[1]))) >= 3
+
+    others = [p for p in pages if p != first and p not in named and enough(p) and spot(p[1])]
     if start:
         others.sort(key=lambda p: distance_km(start, spot(p[1])))
     extra = 0 if days < 4 else 1 if days < 7 else 2
