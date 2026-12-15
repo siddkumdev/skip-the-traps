@@ -1,17 +1,24 @@
-"""Trip agent: a day-by-day plan that skips tourist traps, with a quoted reason for each stop.
+"""Trip agent: a timed, day-by-day plan that skips tourist traps, with a quoted reason for each stop.
 
-Every place comes from Wikivoyage, a guide written by travellers. Nothing is invented.
+Every place, quote, price and opening time comes from Wikivoyage, a guide written by travellers.
+An AI model only reads the request (where, how long, who, budget, dates, likes). It never invents places.
 """
 import asyncio
+import hmac
 import html
 import json
 import math
+import os
 import re
+import time
+import unicodedata
 import urllib.parse
 import urllib.request
+from bisect import bisect
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from uuid import uuid4
 
@@ -23,19 +30,22 @@ from uagents_core.contrib.protocols.chat import (
     chat_protocol_spec,
 )
 
-EXAMPLE = "3 days in Tbilisi, I love food, no tourist traps"
-INTRO = ("I plan trips for first-time visitors and skip the tourist traps. Every stop comes with a quoted reason "
-         "from the Wikivoyage travel guide, and I list what to avoid.\n\n"
-         f"Tell me a city or country and how many days. For example:\n\n{EXAMPLE}")
+EXAMPLE = "4 days in Lisbon from 12 Jan, 2 adults, $1200 for everything, love food, no crowds"
+INTRO = ("I plan trips for first-time visitors and skip the tourist traps. You get a timed plan for each day, "
+         "with a quoted reason for every stop from the Wikivoyage travel guide, directions between stops, "
+         "where to stay, and what to avoid.\n\n"
+         f"Tell me where, how long, who is going, your budget and your dates. For example:\n\n{EXAMPLE}")
 SMALL_TALK = re.compile(r"^\W*(?:hi|hello|hey|help|start|thanks?|thank you)\b|\bwho are you|\bhow do you work|"
                         r"\bwhat (?:can|do|are|were) you\b|\byou (?:were |are )?(?:created|made|built)\b", re.I)
-REPLY_SECONDS = 14
+TOTAL_SECONDS = 16  # Fetch.ai asks for a finished answer in under 20 seconds, and sending takes a moment too
 MAX_DAYS = 7
 FAMOUS = 40  # Wikipedia languages covering a place; the Colosseum has well over 100
+SEPARATE_MESSAGES = False  # ASI:One shows only the last reply to each message, so send the plan as one
+ASK_AGAIN_MINUTES = 60  # how long a question about missing details stays open
 
 agent = Agent()
 # Wikimedia allows 10 requests a minute without a contact link, and 200 with one.
-USER_AGENT = f"trip-agent/1.0 (https://agentverse.ai/agents/details/{agent.address}/profile)"
+USER_AGENT = f"trip-agent/2.0 (https://agentverse.ai/agents/details/{agent.address}/profile)"
 
 TRAP = re.compile(
     r"tourist[- ]trap|(?<!less )(?<!not )(?<!non-)\btouristy|\boverpriced|rip-?offs?\b|"
@@ -56,6 +66,7 @@ CUISINE = re.compile(
     r"persian|peruvian|polish|portuguese|roman|romanian|russian|scottish|spanish|swedish|swiss|syrian|thai|"
     r"tibetan|turkish|ukrainian|vietnamese)", re.I)
 CLOSED = re.compile(r"permanently closed|closed (?:down|for renovation|until)|no longer (?:open|exists)", re.I)
+TIERS = ("Budget", "Mid-range", "Splurge")
 
 
 # ---------- reading the guide ----------
@@ -111,10 +122,20 @@ def number(value):
         return None
 
 
-def listings(wikitext, city):
+def price_tiers(wikitext):
+    """[(position, tier)] from the guide's Budget / Mid-range / Splurge headings. A top-level heading ends a tier."""
+    marks = []
+    for heading in re.finditer(r"^(=+)\s*([^=\n]+?)\s*=+\s*$", wikitext, re.M):
+        tier = next((t for t in TIERS if heading[2].lower().startswith(t.lower()[:3])), None)
+        if tier or len(heading[1]) == 2:
+            marks.append((heading.start(), tier))
+    return marks
+
+
+def listings(wikitext, city, area=None):
     """Parse {{see|name=...|lat=...}} blocks, which can hold nested links and templates."""
-    places = []
-    for start in re.finditer(r"\{\{\s*(see|do|eat|drink)\s*(?=\|)", wikitext, re.I):
+    places, marks = [], price_tiers(wikitext)
+    for start in re.finditer(r"\{\{\s*(see|do|eat|drink|sleep)\s*(?=\|)", wikitext, re.I):
         depth, fields, piece, i = 1, [], "", start.end()
         while i < len(wikitext) and depth:
             two = wikitext[i:i + 2]
@@ -129,10 +150,14 @@ def listings(wikitext, city):
                 piece, i = piece + wikitext[i], i + 1
         fields.append(piece)
         data = {k.strip().lower(): v.strip() for k, _, v in (f.partition("=") for f in fields)}
-        place = {"kind": start.group(1).lower(), "city": city, "name": clean(data.get("name", "")),
-                 "text": clean(data.get("content", "")), "lat": number(data.get("lat")),
-                 "lon": number(data.get("long")), "wikidata": data.get("wikidata", ""), "fame": 0,
-                 "edited": data.get("lastedit", "")[:4]}
+        before = bisect(marks, (start.start(), "~")) - 1
+        place = {"kind": start.group(1).lower(), "city": city, "area": area or city,
+                 "name": clean(data.get("name", "")), "text": clean(data.get("content", "")),
+                 "lat": number(data.get("lat")), "lon": number(data.get("long")),
+                 "wikidata": data.get("wikidata", ""), "fame": 0, "edited": data.get("lastedit", "")[:4],
+                 "tier": marks[before][1] if before >= 0 else None,
+                 "hours": shorten(clean(data.get("hours", "")).strip(" ,;:"), 80),
+                 "price": shorten(clean(data.get("price", "")).strip(" ,;:"), 80)}
         if place["name"] and len(place["text"]) > 30 and place["lat"] is not None \
                 and place["lon"] is not None and not CLOSED.search(place["text"]):
             places.append(place)
@@ -158,13 +183,38 @@ def add_fame(places):
 
 # ---------- understanding the message ----------
 
-NUMBERS = {"a": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "ten": 10}
+READ_PROMPT = """You read a traveller's request for a trip plan. Today is {today}.
+Reply with one JSON object and nothing else, with exactly these keys:
+place: the city or country they will visit, as a string
+days: number of days, as an integer
+people: how many people travel, as an integer
+kids: true if children come along
+budget: the budget amount, as a number
+currency: ISO code such as USD, EUR, INR
+budget_covers: "whole trip" (stay, food, transport, tickets), "daily spending" (no stay), or "including flights"
+start_date: the arrival date as YYYY-MM-DD; choose the next such date after today if no year is given
+likes: short words for what they like, such as "food" or "art"
+avoid: short words for what they want to avoid, such as "crowds"
+must_see: names of places they want to visit for sure
+Use null (or [] for lists) for anything the traveller did not say. Never guess a number or a date.
+If there are several messages, combine them; when they disagree, the latest one wins."""
+MODELS = (  # (label, address, key setting, model setting, default model, seconds to wait)
+    ("ASI:One", "https://api.asi1.ai/v1/chat/completions", "ASI_ONE_API_KEY", "ASI_ONE_MODEL", "asi1-mini", 4),
+    ("Groq", "https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY", "GROQ_MODEL", "llama-3.1-8b-instant", 3),
+)
+MODEL_SECONDS = 6  # both models together; the guide needs the rest of the 20 seconds
+COVERS = ("whole trip", "daily spending", "including flights")
+NUMBERS = {"a": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "ten": 10}
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+CURRENCIES = {"$": "USD", "dollar": "USD", "usd": "USD", "€": "EUR", "euro": "EUR", "eur": "EUR", "£": "GBP",
+              "pound": "GBP", "gbp": "GBP", "₹": "INR", "rupee": "INR", "inr": "INR", "rs": "INR"}
 STOP = (r"for|with|next|and|but|on|i|we|my|who|that|from|during|this|in|without|to|because|avoid\w*|skip\w*|no|"
         r"not|days?|nights?|weeks?|weekend|trip|please|solo|alone|where|which|is|it|before|around|about")
 FILLER = set("""the and for with from that this trip trips travel plan want love like really never been have days day
 week weeks tourist tourists trap traps avoid skip please country city place places places. first time some into
 need help make itinerary visit going you can our are but not who how get all any has was had new one two three four
-five six seven ten out off its""".split())
+five six seven ten out off its adults adult people kids children budget everything whole total dollars euros
+earlier message latest""".split()) | set(MONTHS)
 
 
 def read_days(message):
@@ -189,6 +239,182 @@ def read_places(message):
     return list(dict.fromkeys(g for g in guesses if len(g) > 2))[:50]
 
 
+def next_date(month, day, today):
+    for year in (today.year, today.year + 1):
+        try:
+            found = date(year, month, day)
+        except ValueError:
+            return None
+        if found >= today:
+            return found
+
+
+def read_by_rules(text, today):
+    """Fallback when no AI model answers: simple patterns for the usual ways people write these."""
+    request = {"place": None, "days": read_days(text), "people": None, "kids": bool(re.search(r"\bkids?\b|\bchild", text, re.I)),
+               "budget": None, "currency": None, "covers": None, "start": None, "likes": [], "avoid": [], "must_see": []}
+    people = re.search(r"\b(\d+|" + "|".join(NUMBERS) + r")\s*(?:people|persons|adults|of us|travell?ers|friends|pax)\b", text, re.I)
+    if people:
+        request["people"] = int(people[1]) if people[1].isdigit() else NUMBERS[people[1].lower()]
+    elif re.search(r"\b(?:solo|alone|by myself)\b", text, re.I):
+        request["people"] = 1
+    elif re.search(r"\b(?:couple|my (?:gf|bf|girlfriend|boyfriend|wife|husband|partner))\b", text, re.I):
+        request["people"] = 2
+    money = re.search(r"(\$|€|£|₹|\b(?:usd|eur|gbp|inr|rs)\.?)\s?(\d[\d,]*)|(\d[\d,]*)\s?(\$|€|£|₹|dollars?|euros?|pounds?|rupees?|usd|eur|gbp|inr)\b",
+                      text, re.I)
+    if money:
+        request["budget"] = float((money[2] or money[3]).replace(",", ""))
+        symbol = (money[1] or money[4]).lower().rstrip(".s")
+        request["currency"] = CURRENCIES.get(symbol) or CURRENCIES.get(symbol + "s") or CURRENCIES.get(symbol[:1])
+    if re.search(r"\b(?:everything|total|all[- ]in|whole trip|incl\w* (?:stay|hotel|accommodation))\b", text, re.I):
+        request["covers"] = "whole trip"
+    elif re.search(r"\b(?:spending money|per day|a day|daily|excluding (?:stay|hotel))\b", text, re.I):
+        request["covers"] = "daily spending"
+    wanted = re.search(r"\b(?:must[- ]sees?|must visit|have to see|want to see)\b:?\s+(.+?)(?:[.;!?]|$)", text, re.I | re.M)
+    if wanted:
+        request["must_see"] = [re.sub(r"^the\s+", "", w.strip(), flags=re.I)
+                               for w in re.split(r",|\band\b", wanted[1]) if w.strip()][:8]
+    month = "|".join(MONTHS)
+    when = re.search(rf"\b(\d{{4}})-(\d\d)-(\d\d)\b|\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({month})\w*|\b({month})\w*\s+(\d{{1,2}})\b", text, re.I)
+    if when and when[1]:
+        try:
+            request["start"] = date(int(when[1]), int(when[2]), int(when[3]))
+        except ValueError:
+            pass
+    elif when:
+        name, day = (when[5], when[4]) if when[4] else (when[6], when[7])
+        request["start"] = next_date(MONTHS.index(name.lower()[:3]) + 1, int(day), today)
+    return request
+
+
+def tidy(data):
+    """Keep only well-formed values from the model. Its reply is untrusted input."""
+    def count(value, low, high):
+        try:
+            value = int(float(value))
+        except (TypeError, ValueError):
+            return None
+        return value if low <= value <= high else None
+
+    def words(value):
+        return [str(w).strip()[:60] for w in value if str(w).strip()][:8] if isinstance(value, list) else []
+
+    place, currency = data.get("place"), str(data.get("currency") or "").strip().upper()
+    try:
+        start = date.fromisoformat(str(data.get("start_date")))
+    except ValueError:
+        start = None
+    budget = number(data.get("budget"))
+    return {"place": place.strip()[:80] if isinstance(place, str) and place.strip() else None,
+            "days": count(data.get("days"), 1, 60), "people": count(data.get("people"), 1, 30),
+            "kids": data.get("kids") is True, "budget": budget if budget and budget > 0 else None,
+            "currency": currency if re.fullmatch(r"[A-Z]{3}", currency) else None,
+            "covers": data.get("budget_covers") if data.get("budget_covers") in COVERS else None,
+            "start": start, "likes": words(data.get("likes")), "avoid": words(data.get("avoid")),
+            "must_see": words(data.get("must_see"))}
+
+
+def ask_model(text, today):
+    """(request, label) from the first model that answers, else (None, what went wrong)."""
+    problems, deadline = [], time.monotonic() + MODEL_SECONDS
+    for label, url, key_setting, model_setting, default, seconds in MODELS:
+        seconds = min(seconds, deadline - time.monotonic())
+        if seconds < 1:
+            problems.append(f"{label}: no time left")
+            continue
+        key = os.getenv(key_setting, "").strip()
+        if not key:
+            problems.append(f"{label}: no key")
+            continue
+        model = os.getenv(model_setting, "").strip() or default
+        body = {"model": model, "temperature": 0, "max_tokens": 300, "messages": [
+            {"role": "system", "content": READ_PROMPT.format(today=today.isoformat())},
+            {"role": "user", "content": text}]}
+        request = urllib.request.Request(url, json.dumps(body).encode(), {
+            "Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": USER_AGENT})
+        started = time.monotonic()
+        try:
+            with urllib.request.urlopen(request, timeout=seconds) as response:
+                reply = json.load(response)["choices"][0]["message"]["content"]
+            return tidy(json.loads(re.search(r"\{.*\}", reply, re.S)[0])), \
+                f"{label} {model}, {time.monotonic() - started:.1f} s"
+        except Exception as error:
+            problems.append(f"{label}: {getattr(error, 'code', type(error).__name__)}")
+    return None, "; ".join(problems)
+
+
+def read_request(text, today, earlier=""):
+    """The model's reading, with gaps filled by simple patterns. Returns (request, how it was read).
+
+    `earlier` is the message before a question about missing details. The latest message wins.
+    """
+    rules = read_by_rules(text, today)
+    if earlier:
+        old = read_by_rules(earlier, today)
+        for key, value in old.items():
+            if rules[key] in (None, [], False):
+                rules[key] = value
+    request, how = ask_model(f"Earlier message: {earlier}\nLatest message: {text}" if earlier else text, today)
+    if not request:
+        return rules, f"read by simple patterns ({how})"
+    for key, value in rules.items():
+        if request.get(key) in (None, []) and key not in ("place", "kids"):
+            request[key] = value
+    return request, f"read by {how}"
+
+
+def missing(request):
+    need = []
+    if not request["days"]:
+        need.append("how many days")
+    if not request["people"]:
+        need.append("how many people are going, and any kids")
+    if not request["budget"]:
+        need.append("your budget, and if it covers the whole trip (stay, food, transport, tickets) or only daily spending")
+    elif not request["covers"]:
+        need.append("if your budget covers the whole trip (stay, food, transport, tickets) or only daily spending")
+    if not request["start"]:
+        need.append("the date you arrive")
+    return need
+
+
+# ---------- money ----------
+
+@lru_cache(maxsize=50)
+def usd_rate(currency):
+    """One unit of the currency in US dollars, from the European Central Bank via frankfurter.dev. None if unknown."""
+    if currency == "USD":
+        return 1.0
+    url = "https://api.frankfurter.dev/v1/latest?" + urllib.parse.urlencode({"from": currency, "to": "USD"})
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": USER_AGENT}), timeout=3) as response:
+            return float(json.load(response)["rates"]["USD"])
+    except Exception:
+        return None
+
+
+# shortcut: one rough split and fixed dollar limits for every country; a cheap city gets fewer Splurge meals than it could
+STAY_SHARE = {"whole trip": 0.45, "including flights": 0.3, "daily spending": 0.0}
+
+
+def money_plan(request):
+    """(nightly stay cap in the traveller's currency or None, meal tiers that fit, a line explaining it)."""
+    if not request["budget"]:
+        return None, TIERS, "No budget given, so I picked places from every price range."
+    currency, covers = request["currency"] or "USD", request["covers"] or "whole trip"
+    stay = request["budget"] * STAY_SHARE[covers] / request["days"] if STAY_SHARE[covers] else None
+    rest = request["budget"] * (1 - STAY_SHARE[covers]) * (0.75 if covers == "including flights" else 1)
+    per_day = rest / request["days"] / request["people"]
+    rate = usd_rate(currency)
+    if rate is None:
+        return stay, TIERS, f"I could not convert {currency}, so I picked places from every price range."
+    tiers = TIERS[:1] if per_day * rate < 35 else TIERS[:2] if per_day * rate < 90 else TIERS
+    line = (f"Rough split: about {currency} {stay:,.0f} a night for the stay, and {currency} {per_day:,.0f} "
+            f"a person a day for food, transport and tickets." if stay else
+            f"About {currency} {per_day:,.0f} a person a day for food, transport and tickets.")
+    return stay, tiers, f"{line} So I picked {' and '.join(t.lower() for t in tiers)} places to eat."
+
+
 # ---------- choosing places ----------
 
 def distance_km(a, b):
@@ -197,12 +423,12 @@ def distance_km(a, b):
     return math.hypot(dx, dy)
 
 
-def score(place, likes):
+def score(place, likes, quiet=False):
     text = f"{place['name']} {place['text']}".lower()
-    points = 4 if LOCAL.search(text) else 0
-    points += 2 * min(2, sum(1 for like in likes if re.search(rf"\b{like}s?\b", text)))
+    points = (7 if quiet else 4) if LOCAL.search(text) else 0
+    points += 2 * min(2, sum(1 for like in likes if re.search(rf"\b{re.escape(like.lower())}s?\b", text)))
     points += min(len(place["text"]), 400) / 200
-    points -= 6 if place["fame"] >= FAMOUS else 0
+    points -= (10 if quiet else 6) if place["fame"] >= FAMOUS else 0
     points -= 5 if place.get("foreign") else 0
     points -= 1 if place["edited"] and place["edited"] < "2020" else 0
     return points
@@ -224,7 +450,7 @@ def load_city(title, wikitext):
         districts = re.findall(rf"\[\[({re.escape(title)}/[^|\]#]+)", wikitext)
         if districts:
             for page, body in read_pages(tuple(dict.fromkeys(districts))[:8]).items():
-                places += listings(body, title)
+                places += listings(body, title, page.split("/", 1)[1])
                 text += "\n" + body
     mark_foreign_food(places, text)
     add_fame(places)
@@ -252,33 +478,142 @@ def choose_cities(wikitext, days):
     return [first] + others[:0 if days < 4 else 1 if days < 7 else 2]
 
 
-def plan_days(places, days, likes):
-    """Each day: start at the best sight left, then take good places near it."""
-    places = [p for p in places if not AVOID.search(p["text"])]
-    ranked = sorted(places, key=lambda p: -score(p, likes))
-    used, plan = set(), []
+def name_words(text):
+    plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    return set(re.findall(r"\w{3,}", plain)) - {"the", "and"}
 
-    def take(kinds, anchor=None):
-        options = [p for p in ranked if p["name"] not in used and p["kind"] in kinds]
+
+GENERIC = set("tower church museum palace castle square park garden gardens market bridge cathedral street "
+              "monastery temple fort fortress beach old new city national".split())
+
+
+def find_must_sees(names, places):
+    """Match the traveller's must-sees to guide places by their words. Returns (found, not found)."""
+    found, lost = [], []
+    sights = [(p, name_words(p["name"]), name_words(p["name"] + " " + p["text"][:120]))
+              for p in places if p["kind"] in ("see", "do")]
+    for name in names:
+        words = name_words(name)
+        key = words - GENERIC or words
+        matches = [(len(words & seen), p["fame"], p) for p, named, seen in sights if key <= named]
+        if matches:
+            found.append(max(matches, key=lambda m: m[:2])[2])
+        else:
+            lost.append(name)
+    return list({p["name"]: p for p in found}.values()), lost
+
+
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+DAY_NAME = r"(mon|tue|wed|thu|fri|sat|sun)\w*"
+NIGHT_ONLY = re.compile(r"sunset|nightlife|night ?club|\bevening (?:show|only)|\bat night\b", re.I)
+
+
+def closed_on(hours, weekday):
+    """True when the guide's hours say the place is shut that day ("closed Mon", "Every Saturday"). Unknown means open."""
+    def days_in(text):
+        found = set()
+        for first, last in re.findall(rf"{DAY_NAME}(?:\s*[-–]\s*{DAY_NAME})?", text):
+            a = WEEKDAYS.index(first)
+            b = WEEKDAYS.index(last) if last else a
+            found |= {(a + i) % 7 for i in range((b - a) % 7 + 1)}
+        return found
+    text = hours.lower()
+    closed = re.search(r"closed ((?:(?:mon|tue|wed|thu|fri|sat|sun)\w*|[\s,&/–-]|and)+)", text)
+    if closed and weekday in days_in(closed[1]):
+        return True
+    only = re.search(rf"\bevery ({DAY_NAME})", text)
+    return bool(only) and weekday not in days_in(only[1])
+
+
+def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, start=None):
+    """Each day: start at the best sight left (or a must-see), then take good places near it."""
+    must_names = {p["name"] for p in must}
+    unwanted = re.compile("|".join(rf"\b{re.escape(w.lower())}" for w in avoid if not re.search(r"crowd|trap|tourist", w, re.I)) or "(?!)", re.I)
+    places = [p for p in places if p["name"] in must_names or not (AVOID.search(p["text"]) or unwanted.search(p["text"]))]
+    places = [p for p in places if p["kind"] not in ("eat", "drink") or p["tier"] in tiers
+              or not p["tier"] and ("Splurge" in tiers or not re.search(r"michelin", p["text"], re.I))]
+    ranked = sorted(places, key=lambda p: -score(p, likes, quiet))
+    used, plan, waiting = set(must_names), [], list(must)
+
+    def take(kinds, anchor=None, daytime=False):
+        options = [p for p in ranked if p["name"] not in used and p["kind"] in kinds
+                   and not (weekday is not None and closed_on(p["hours"], weekday))
+                   and not (daytime and NIGHT_ONLY.search(p["text"]))]
         if anchor:
             options = [p for p in options if distance_km(p, anchor) < 6]
-            options.sort(key=lambda p: distance_km(p, anchor) * 1.5 - score(p, likes))
+            options.sort(key=lambda p: distance_km(p, anchor) * 1.5 - score(p, likes, quiet))
         if options:
             used.add(options[0]["name"])
             return options[0]
 
     famous = max(places, key=lambda p: p["fame"], default=None)
     for day in range(days):
-        worth_it = day == 0 and famous and famous["fame"] >= FAMOUS and famous["kind"] in ("see", "do")
+        weekday = (start + timedelta(days=day)).weekday() if start else None
+        worth_it = day == 0 and not quiet and not must and famous and famous["fame"] >= FAMOUS \
+            and famous["kind"] in ("see", "do") and famous["name"] not in used
         if worth_it:
             used.add(famous["name"])
-        morning = famous if worth_it else take(("see", "do"))
+        morning = waiting.pop(0) if waiting else famous if worth_it else take(("see", "do"), daytime=True)
         if not morning:
             break
+        afternoon = (waiting.pop(0) if waiting and distance_km(waiting[0], morning) < 6 else None) or take(("see", "do"), morning, daytime=True)
         stops = [("Morning", morning), ("Lunch", take(("eat",), morning)),
-                 ("Afternoon", take(("see", "do"), morning)), ("Evening", take(("drink", "eat"), morning))]
+                 ("Afternoon", afternoon), ("Evening", take(("drink", "eat"), afternoon or morning))]
         plan.append([(when, p) for when, p in stops if p])
     return plan
+
+
+def quieter_near(place, places):
+    options = [p for p in places if p["kind"] in ("see", "do") and p["name"] != place["name"]
+               and p["fame"] < FAMOUS and not AVOID.search(p["text"]) and distance_km(p, place) < 3]
+    return min(options, key=lambda p: distance_km(p, place), default=None)
+
+
+# ---------- timing ----------
+
+STAY_MINUTES = {"Morning": 120, "Lunch": 75, "Afternoon": 120, "Evening": 90}
+EARLIEST = {"Morning": 9 * 60, "Lunch": 12 * 60, "Afternoon": 0, "Evening": 18 * 60 + 30}
+SLACK, FREE_TIME = 10, 60
+
+
+def round_up(minutes, step=5):
+    return int(math.ceil(minutes / step) * step)
+
+
+def move(a, b):
+    """(how, km, minutes) between two places. Streets add about 30% to a straight line."""
+    km = distance_km(a, b) * 1.3
+    if km <= 1.5:
+        return "Walk", km, max(5, round_up(km / 4.5 * 60))
+    return "Public transport or taxi", km, round_up(10 + km / 18 * 60)
+
+
+def clock(minutes):
+    return f"{minutes // 60}:{minutes % 60:02d}"
+
+
+def directions(a, b, how):
+    def spot(p):
+        return f"{p['lat']:.5f},{p['lon']:.5f}" if "lat" in p else p["name"]
+    return "https://www.google.com/maps/dir/?" + urllib.parse.urlencode(
+        {"api": 1, "origin": spot(a), "destination": spot(b), "travelmode": "walking" if how == "Walk" else "transit"})
+
+
+def schedule(stops):
+    """[(arrive, leave, when, place, move to here or None)] with slack after every move and a free hour each day."""
+    rows, now = [], EARLIEST["Morning"]
+    for index, (when, place) in enumerate(stops):
+        way = move(stops[index - 1][1], place) if index else None
+        if way:
+            now += way[2] + SLACK
+        if when == "Evening":
+            now = max(now + FREE_TIME, EARLIEST["Evening"])
+        arrive = max(now, EARLIEST[when])
+        if arrive > now and rows and when != "Evening":
+            rows[-1] = (*rows[-1][:1], rows[-1][1] + arrive - now, *rows[-1][2:])
+        rows.append((arrive, arrive + STAY_MINUTES[when], when, place, way))
+        now = arrive + STAY_MINUTES[when]
+    return rows
 
 
 # ---------- writing the reply ----------
@@ -295,6 +630,8 @@ def reason(place):
 
 
 def label(place):
+    if place.get("tips") is not None:
+        return "your pick"
     if place["fame"] >= FAMOUS:
         return "famous, but worth it"
     return "local favourite" if LOCAL.search(place["text"]) else ""
@@ -303,7 +640,7 @@ def label(place):
 def warnings(places, text):
     """Trap warnings in the guide's words: named places first, then general advice that stands alone."""
     named = [f"**{p['name']}**: “{shorten(s)}”" for p in places for s in sentences(p["text"])
-             if TRAP.search(shorten(s))]
+             if p["kind"] != "sleep" and TRAP.search(shorten(s))]
     prose = re.sub(r"\{\{\s*(?:see|do|eat|drink|buy|sleep|listing)\s*\|.*?\n?\}\}", "", text, flags=re.S | re.I)
     general = [f"“{shorten(s, 220)}”" for line in prose.splitlines() for s in sentences(clean(line.lstrip("*:# ")))
                if re.search(r"tourist[- ]trap|touristy|overpriced", s, re.I) and TRAP.search(s)
@@ -324,78 +661,227 @@ def not_found(guess):
     names = get_json("en.wikivoyage.org", action="opensearch", search=guess, limit=3)[1]
     if names:
         return f"I could not find a guide for “{guess}”. Did you mean one of these?\n" + \
-            "\n".join(f"- 3 days in {n}" for n in names)
+            "\n".join(f"- {n}" for n in names)
     return f"I could not find a guide for “{guess}”. Check the spelling, or try the nearest big city, like this:\n\n{EXAMPLE}"
 
 
-def answer(message):
-    guesses = read_places(message)
-    pages = read_pages(tuple(guesses)) if guesses else {}
-    asked = read_days(message)
-    days = min(asked or 3, MAX_DAYS)
+def stay_area(stops, sleeps, cap_tiers):
+    """The area in the middle of all stops, plus the guide's nearest place to stay as an example."""
+    middle = {"lat": sum(p["lat"] for p in stops) / len(stops), "lon": sum(p["lon"] for p in stops) / len(stops)}
+    area = min(stops, key=lambda p: distance_km(p, middle))["area"]
+    options = [p for p in sleeps if p["tier"] in cap_tiers or not p["tier"]] or sleeps
+    example = min(options, key=lambda p: distance_km(p, middle), default=None)
+    return area, middle, example
+
+
+def stay_links(area, city, request, cap):
+    query = area if area == city else f"{area}, {city}"
+    guests = {"adults": request["people"]}
+    dates = {}
+    if request["start"]:
+        dates = {"checkin": request["start"].isoformat(),
+                 "checkout": (request["start"] + timedelta(days=request["days"])).isoformat()}
+    money = request["currency"] or "USD"  # without it, Airbnb reads the cap in the visitor's own currency
+    airbnb = {**dates, **guests, **({"price_max": int(cap)} if cap else {}), "currency": money}
+    booking = {"ss": query, **dates, "group_adults": request["people"], "no_rooms": 1, "group_children": 0,
+               "selected_currency": money}
+    return (f"https://www.airbnb.com/s/{urllib.parse.quote(query)}/homes?" + urllib.parse.urlencode(airbnb),
+            "https://www.booking.com/searchresults.html?" + urllib.parse.urlencode(booking))
+
+
+@dataclass
+class Reply:
+    messages: list
+    asked: bool = False  # True when the reply is a question about missing details
+    note: str = ""  # for the logs only
+
+
+def day_message(number, day_date, city, rows, area, home):
+    title = f"### Day {number}" + (f" · {day_date:%a %d %b}" if day_date else "") + f" · {city}"
+    out = [title, "All times are about. Every move has 10 minutes of slack."]
+    for arrive, leave, when, place, way in rows:
+        if when == "Evening":
+            free = arrive - way[2] - SLACK - previous_leave if way else arrive - previous_leave
+            out.append(f"**{clock(previous_leave)} · Free time**, about {round(free / 30) / 2:g} h. "
+                       "Rest, wander, or catch up if you are running late.")
+        if way:
+            out.append(f"↓ {way[0]}, {way[1]:.1f} km, about {way[2]} min · "
+                       f"[Directions]({directions(previous, place, way[0])})")
+        tag = f" ({label(place)})" if label(place) else ""
+        meal = {"Lunch": "Lunch: ", "Evening": "Dinner or drinks: "}.get(when, "")
+        out.append(f"**{clock(arrive)} · {meal}{place['name']}**{tag}\n“{reason(place)}”")
+        facts = [f"Stay about {(leave - arrive) // 60} h {(leave - arrive) % 60:02d} min".replace(" h 00 min", " h"),
+                 f"leave {clock(leave)}"]
+        facts += [f"Hours (guide): {place['hours']}"] if place["hours"] else []
+        facts += [f"Price (guide): {place['price']}"] if place["price"] else []
+        out.append(" · ".join(facts))
+        for line in place.get("tips", []):
+            out.append(f"_{line}_")
+        previous, previous_leave = place, leave
+    back = move(previous, home)
+    out.append(f"↓ Back to your stay in {area}: {back[0].lower()}, about {back[2]} min · "
+               f"[Directions]({directions(previous, home, back[0])})")
+    return "\n".join(out)
+
+
+def answer(text, earlier="", today=None):
+    """Turn a request into a Reply. `earlier` is the previous message when the agent asked for missing details."""
+    today = today or datetime.now(timezone.utc).date()
+    request, note = read_request(text, today, earlier)
+    guesses = ([request["place"], request["place"].title()] if request["place"] else []) + \
+        read_places(text) + read_places(earlier)
+    pages = read_pages(tuple(dict.fromkeys(guesses))) if guesses else {}
     title = next((t for t, body in pages.items() if "{{geo" in body.lower() or listings(body, t)), None)
     if not title:
         for name, body in pages.items():
             if re.search(r"\{\{\s*disamb", body, re.I):
                 options = re.findall(r"^\*+\s*'*\[\[([^|\]#:]+)", body, re.M)[:4]
                 if options:
-                    return f"There is more than one {name.split(' (')[0]}. Which one?\n" + \
-                        "\n".join(f"- {days} days in {o}" for o in options)
-        return INTRO if SMALL_TALK.search(message) else not_found(guesses[0] if guesses else "")
+                    return Reply([f"There is more than one {name.split(' (')[0]}. Which one?\n" +
+                                  "\n".join(f"- {o}" for o in options)], note=note)
+        if not earlier and any(request[k] for k in ("people", "budget", "start")):
+            return Reply(["I lost track of where you are going. Send everything in one message, for example:\n\n"
+                          + EXAMPLE], note=note)
+        if SMALL_TALK.search(text) or not guesses:
+            return Reply([INTRO], note=note)
+        return Reply([not_found(request["place"] or guesses[0])], note=note)
 
-    place_words = set(re.findall(r"\w+", title.lower()))
-    likes = {w.removesuffix("s") for w in re.findall(r"[a-z]{3,}", message.lower())
-             if w not in FILLER and w not in place_words}
+    need = missing(request)
+    if need and not earlier:
+        return Reply([f"Almost ready to plan {title}. I still need:\n" + "\n".join(f"- {n}" for n in need) +
+                      "\n\nReply with just those, for example: 12 Jan, 4 days, 2 adults, $1200 for everything"],
+                     asked=True, note=note)
+    assumed = []
+    if not request["days"]:
+        request["days"], _ = 3, assumed.append("3 days")
+    if not request["people"]:
+        request["people"], _ = 2, assumed.append("2 people")
+    if request["budget"] and not request["covers"]:
+        request["covers"], _ = "whole trip", assumed.append("the budget covers the whole trip, flights not included")
+    if request["budget"] and not request["currency"]:
+        request["currency"], _ = "USD", assumed.append("the budget is in US dollars")
+    days = min(request["days"], MAX_DAYS)
+
+    likes = request["likes"] or [w for w in re.findall(r"[a-z]{3,}", text.lower())
+                                 if w not in FILLER and w not in title.lower()]
+    quiet = bool(re.search(r"crowd|quiet|calm|peace", " ".join(request["avoid"] + request["likes"]) + text, re.I))
+    cap, tiers, money_line = money_plan({**request, "days": days})
 
     cities = [(title, *load_city(title, pages[title]))]
-    if len(cities[0][1]) < 8:
+    if len([p for p in cities[0][1] if p["kind"] != "sleep"]) < 8:
         with ThreadPoolExecutor(3) as pool:  # Wikimedia asks for 3 requests at once at most
             chosen = pool.map(lambda c: (c[0], *load_city(*c)), choose_cities(pages[title], days))
             cities = list(chosen) or cities
     cities = [c for c in cities if any(p["kind"] in ("see", "do") for p in c[1])]
     if not cities:
-        return (f"The guide for {title} has too few places for a plan I would trust.\n"
-                f"Try a bigger city nearby, or read what it does have: {guide_link(title)}")
+        return Reply([f"The guide for {title} has too few places for a plan I would trust.\n"
+                      f"Try a bigger city nearby, or read what it does have: {guide_link(title)}"], note=note)
 
-    out = [f"## {days} day{'s' if days > 1 else ''} in {title}, minus the traps"]
-    if not asked:
-        out.append("You did not say how long, so I planned 3 days.")
-    elif asked > MAX_DAYS:
-        out.append(f"I plan up to {MAX_DAYS} days at a time, so here is your first week.")
+    every_place = [p for _, places, _ in cities for p in places]
+    must, lost = find_must_sees(request["must_see"], every_place)
+    for p in must:
+        p["tips"] = []
+        warning = next((s for s in sentences(p["text"]) if AVOID.search(s)), None)
+        if warning:
+            p["tips"].append(f"The guide warns: “{shorten(warning)}”")
+        if warning or p["fame"] >= FAMOUS:
+            p["tips"].append("Your pick, so it stays. Get there at opening time, before the crowds.")
+            other = quieter_near(p, every_place)
+            if other:
+                p["tips"].append(f"Quieter nearby: {other['name']}, “{reason(other)}”")
 
-    day, skips = 0, []
-    for index, (name, places, text) in enumerate(cities):
+    day_texts, skips, day, homes = [], [], 0, []
+    for index, (name, places, guide_text) in enumerate(cities):
         share = days // len(cities) + (index < days % len(cities))
-        for stops in plan_days(places, share, likes):
+        city_must = [p for p in must if p["city"] == name]
+        plan = plan_days([p for p in places if p["kind"] != "sleep"], share, likes, request["avoid"],
+                         city_must, tiers, quiet, request["start"] + timedelta(days=day) if request["start"] else None)
+        if not plan:
+            continue
+        stops = [p for stops in plan for _, p in stops]
+        area, middle, example = stay_area(stops, [p for p in places if p["kind"] == "sleep"], tiers)
+        home = {**middle, "name": area}
+        homes.append((name, area, example))
+        for stops in plan:
+            day_date = request["start"] + timedelta(days=day) if request["start"] else None
             day += 1
-            out.append(f"\n### Day {day}" + (f": {name}" if len(cities) > 1 else ""))
-            for when, p in stops:
-                tag = f" ({label(p)})" if label(p) else ""
-                out.append(f"- **{when}: {p['name']}**{tag}. “{reason(p)}”")
-            route = "/".join(f"{p['lat']},{p['lon']}" for _, p in stops)
-            out.append(f"- [Open this day in Google Maps](https://www.google.com/maps/dir/{route})")
-        skips += warnings(places, text)
+            day_texts.append(day_message(day, day_date, name, schedule(stops), area, home))
+        skips += warnings(places, guide_text)
+
+    who = f"{request['people']} {'person' if request['people'] == 1 else 'people'}" + (" with kids" if request["kids"] else "")
+    head = [f"## {days} day{'s' if days > 1 else ''} in {title}, minus the traps",
+            f"For {who}" + (f" · from {request['start']:%a %d %b}" if request["start"] else "") +
+            (f" · budget {request['currency']} {request['budget']:,.0f} for the {request['covers']}" if request["budget"] else "")]
+    if assumed:
+        head.append("I assumed " + ", ".join(assumed) + ". Tell me if that is wrong.")
+    if request["days"] > MAX_DAYS:
+        head.append(f"I plan up to {MAX_DAYS} days at a time, so here is your first week.")
+    for name, area, example in homes:
+        place_name = area if area == name else f"{area}, {name}"
+        airbnb, booking = stay_links(area, name, {**request, "days": days}, cap)
+        terms = [place_name] + ([f"{request['start']:%d %b} to {request['start'] + timedelta(days=days):%d %b}"]
+                                if request["start"] else []) + [f"{request['people']} guests"] + \
+            ([f"under {request['currency']} {cap:,.0f} a night"] if cap else [])
+        head.append(f"\n**Where to stay: {place_name}.** It is closest to most of your stops.")
+        if example:
+            head.append(f"The guide's nearest pick here: {example['name']}, “{reason(example)}”")
+        head.append(f"Search terms: {' · '.join(terms)}\n[Airbnb]({airbnb}) · [Booking.com]({booking})\n"
+                    "You choose the place: where you sleep is personal, so I give you the search, not a booking.")
+    head.append(f"\n**Money:** {money_line}")
+    if lost:
+        head.append("Not in the guide, so not timed: " + ", ".join(lost) + ". Use a free hour for it.")
+    head.append("Your days follow, one message each." if SEPARATE_MESSAGES else "Your days follow.")
     if day < days:
-        out.append(f"\nThe guide only had enough good places for {day} of your {days} days.")
+        head.append(f"The guide only had enough good places for {day} of your {days} days.")
+
+    tail = []
     if skips:
-        out.append("\n### Skip or watch out")
-        out += [f"- {s}" for s in skips[:4]]
-    out.append("\nCheck opening hours before you go. Quotes are from Wikivoyage (CC BY-SA): "
-               + ", ".join(f"[{n}]({guide_link(n)})" for n, _, _ in cities))
-    return "\n".join(out)
+        tail += ["### Skip or watch out"] + [f"- {s}" for s in skips[:4]]
+    tail.append("Check opening hours before you go. Quotes, hours and prices are from Wikivoyage (CC BY-SA): "
+                + ", ".join(f"[{n}]({guide_link(n)})" for n, _, _ in cities))
+    # Chat markdown joins single line breaks into one paragraph, so give every line its own.
+    messages = [re.sub(r"(?<=[^\n])\n(?=[^\n])", "\n\n", m) for m in ("\n".join(head), *day_texts, "\n".join(tail))]
+    return Reply(messages if SEPARATE_MESSAGES else ["\n\n---\n\n".join(messages)], note=note)
 
 
 # ---------- chat ----------
 
-async def reply_to(message):
+BUSY = ("The travel guide is busy right now, so I have no plan for you yet. Send the same message "
+        "again in a minute, or search the guide yourself: https://en.wikivoyage.org")
+
+
+async def reply_to(text, earlier=""):
     try:
-        return await asyncio.wait_for(asyncio.to_thread(answer, message), REPLY_SECONDS)
+        return await asyncio.wait_for(asyncio.to_thread(answer, text, earlier), TOTAL_SECONDS)
     except (OSError, asyncio.TimeoutError):
-        return ("The travel guide is busy right now, so I have no plan for you yet. Send the same message "
-                "again in a minute, or search the guide yourself: https://en.wikivoyage.org")
+        return Reply([BUSY], note="guide busy or too slow")
+
+
+def count_user(sender):
+    """Tell Merry Shipmas someone used the agent. Only a scrambled ID leaves, and a failure never matters.
+
+    Same format as fetch_users_ping.py in github.com/nerdconf/shipmas-starter.
+    """
+    project, key = os.getenv("MS_PROJECT_ID", "").strip(), os.getenv("MS_INGEST_KEY", "").strip()
+    if not (project and key):
+        return "off, MS_PROJECT_ID or MS_INGEST_KEY is not set"
+    digest = hmac.digest(key.encode(), f"{project}:fetch:{sender.strip()}".encode(), "sha256").hex()
+    body = json.dumps({"project_id": project, "channel": "fetch", "hashed_person_id": f"u_{digest[:24]}"})
+    request = urllib.request.Request("https://app.merryshipmas.com/api/v1/public/users", body.encode(),
+                                     {"Content-Type": "application/json"}, method="POST")
+    request.add_unredirected_header("X-MS-Ingest-Key", key)
+    try:
+        with urllib.request.urlopen(request, timeout=3) as response:
+            return f"HTTP {response.status}"
+    except Exception as error:
+        return f"failed, {getattr(error, 'code', type(error).__name__)}"
 
 
 chat = Protocol(spec=chat_protocol_spec)
+
+
+def say(text):
+    return ChatMessage(timestamp=datetime.now(timezone.utc), msg_id=uuid4(), content=[TextContent(type="text", text=text)])
 
 
 @chat.on_message(ChatMessage)
@@ -405,13 +891,24 @@ async def on_message(ctx: Context, sender: str, msg: ChatMessage):
     text = re.sub(r"@\S+", "", text).strip()[:500]  # ASI:One can put the agent's handle in front
     if not text:
         return
+    counting = asyncio.create_task(asyncio.to_thread(count_user, sender))
+    key = f"asked:{sender}"
+    saved = ctx.storage.get(key) or {}
+    earlier = saved.get("text", "") if time.time() - saved.get("at", 0) < ASK_AGAIN_MINUTES * 60 else ""
     try:
-        reply = await reply_to(text)
+        reply = await reply_to(text, earlier)
     except Exception:
         ctx.logger.exception("Could not plan this trip")
-        reply = f"Something broke on my side. Try it like this:\n\n{EXAMPLE}"
-    await ctx.send(sender, ChatMessage(timestamp=datetime.now(timezone.utc), msg_id=uuid4(),
-                                       content=[TextContent(type="text", text=reply)]))
+        reply = Reply([f"Something broke on my side. Try it like this:\n\n{EXAMPLE}"])
+    if reply.asked:
+        ctx.storage.set(key, {"text": text, "at": time.time()})
+    elif earlier:
+        ctx.storage.set(key, {})
+    for message in reply.messages:
+        await ctx.send(sender, say(message))
+    ctx.logger.info(f"Request {reply.note}")
+    # Agentverse may stop the agent when this function ends, so wait here, after the reply is out.
+    ctx.logger.info(f"User counter: {await counting}")
 
 
 @chat.on_message(ChatAcknowledgement)
