@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+from difflib import SequenceMatcher
 import time
 import unicodedata
 import urllib.parse
@@ -71,6 +72,7 @@ CUISINE = re.compile(
     r"tibetan|turkish|ukrainian|vietnamese)", re.I)
 CLOSED = re.compile(r"permanently closed|closed (?:down|for renovation|until)|no longer (?:open|exists)", re.I)
 TIERS = ("Budget", "Mid-range", "Splurge")
+LOW_BUDGET = re.compile(r"\b(?:low|small|tight|limited|student)[- ]budget|\bcheap(?:ly)?\b|\bon a budget\b|\bshoestring\b|\bbackpack", re.I)
 
 
 # ---------- reading the guide ----------
@@ -241,6 +243,38 @@ def read_places(message):
             part = " ".join(words[:end]).strip(" .-'’")
             guesses += [part, part.title()]
     return list(dict.fromkeys(g for g in guesses if len(g) > 2))[:50]
+
+
+def named_place(message):
+    """Every part of the place in "5 days in X" or "trip to X", longest first; [] if the message names none.
+
+    Only these words are tried, so "rock climb" later in the message never becomes the village of Rock."""
+    name = rf"((?:(?!(?:{STOP})\b)[^\W\d_][\w'’.-]*\s*){{1,4}})"
+    match = re.search(rf"\b(?:\d+|{'|'.join(NUMBERS)})\s*(?:days?|nights?|weeks?)\s+(?:in|to|at|across|around|through)\s+(?:the\s+)?{name}"
+                      rf"|\b(?:trip|holiday|vacation|going|heading|headed|travell?ing|flying)\s+(?:to|in)\s+(?:the\s+)?{name}",
+                      message, re.I)
+    if not match:
+        return []
+    words, parts = (match[1] or match[2]).split(), []
+    for size in range(len(words), 0, -1):
+        for begin in range(len(words) - size + 1):
+            part = " ".join(words[begin:begin + size]).strip(" .-'’")
+            parts += [part, part.title()]
+    return list(dict.fromkeys(p for p in parts if len(p) > 2))
+
+
+def spelled(names):
+    """A misspelt place ("lisbn" -> Lisbon): (what they typed, guide titles), or (None, []).
+
+    Only the start of the named words is tried, and a title must look like what they typed, so "k want" never becomes Kuwait."""
+    words = names[0].split()
+    for size in range(min(len(words), 3), 0, -1):
+        typed = " ".join(words[:size])
+        found = get_json("en.wikivoyage.org", action="opensearch", search=typed, limit=3, profile="fuzzy")[1]
+        close = [t for t in found if SequenceMatcher(None, typed.lower(), t.lower()).ratio() >= 0.75]
+        if close:
+            return typed, close
+    return None, []
 
 
 def next_date(month, day, today):
@@ -695,7 +729,7 @@ def guide_link(title):
 def not_found(guess):
     if not guess:
         return INTRO
-    names = get_json("en.wikivoyage.org", action="opensearch", search=guess, limit=3)[1]
+    names = get_json("en.wikivoyage.org", action="opensearch", search=guess, limit=3, profile="fuzzy")[1]
     if names:
         return f"I could not find a guide for “{guess}”. Did you mean one of these?\n" + \
             "\n".join(f"- {n}" for n in names)
@@ -771,10 +805,19 @@ def answer(text, earlier="", today=None, extra=None):
     for key, value in (extra or {}).items():
         if key != "cheaper" and value not in (None, [], False):
             request[key] = value
-    guesses = ([request["place"], request["place"].title()] if request["place"] else []) + \
-        read_places(text) + read_places(earlier)
+    named = ([request["place"], request["place"].title()] if request["place"] else []) or named_place(text) or named_place(earlier)
+    guesses = named or read_places(text) + read_places(earlier)
     pages = read_pages(tuple(dict.fromkeys(guesses))) if guesses else {}
-    title = next((t for t, body in pages.items() if "{{geo" in body.lower() or listings(body, t)), None)
+    first_guide = lambda found: next((t for t, body in found.items() if "{{geo" in body.lower() or listings(body, t)), None)
+    title, typed = first_guide(pages), None
+    if not title and named:  # the place they named has no guide: fix the spelling, never plan for another word
+        typed, names = spelled(named)
+        fixed = read_pages(tuple(names)) if names else {}
+        title = first_guide(fixed)
+        if title:
+            pages = fixed
+        elif not any(re.search(r"\{\{\s*disamb", body, re.I) for body in pages.values()):
+            return Reply([not_found(named[0] if len(named[0].split()) < 3 else named[0].split()[0])], note=note)
     if not title:
         for name, body in pages.items():
             if re.search(r"\{\{\s*disamb", body, re.I):
@@ -790,7 +833,7 @@ def answer(text, earlier="", today=None, extra=None):
         return Reply([not_found(request["place"] or guesses[0])], note=note)
 
     # Plan first: fill gaps with stated guesses, and let the card's buttons correct them.
-    assumed = []
+    assumed = [f"“{typed}” means {title}"] if typed else []
     if not request["days"]:
         request["days"], _ = 3, assumed.append("3 days")
     if not request["people"]:
@@ -799,12 +842,14 @@ def answer(text, earlier="", today=None, extra=None):
         request["covers"], _ = "whole trip", assumed.append("the budget covers the whole trip, flights not included")
     if request["budget"] and not request["currency"]:
         request["currency"], _ = "USD", assumed.append("the budget is in US dollars")
+    low = not request["budget"] and LOW_BUDGET.search(f"{text} {earlier}")
     if not request["budget"]:
-        assumed.append("no budget, so a mix of price ranges")
+        assumed.append("a low budget, so cheaper places" if low else "no budget, so a mix of price ranges")
     if not request["start"]:
         assumed.append("no dates yet, so opening days are not checked")
     days = min(request["days"], MAX_DAYS)
-    cheaper = int((extra or {}).get("cheaper") or 0)
+    asked_cheaper = int((extra or {}).get("cheaper") or 0)
+    cheaper = min(asked_cheaper + (1 if low else 0), 2)
 
     likes = request["likes"] or [w for w in re.findall(r"[a-z]{3,}", text.lower())
                                  if w not in FILLER and w not in title.lower()]
@@ -813,8 +858,11 @@ def answer(text, earlier="", today=None, extra=None):
     if cheaper:
         tiers = tiers[:max(1, len(tiers) - cheaper)]
         cap = cap * 0.75 ** cheaper if cap else cap
-        money_line += f" Made cheaper on request: {' and '.join(t.lower() for t in tiers)} places only" + \
-            (", and a lower cap for the stay." if cap else ".")
+        if asked_cheaper:
+            money_line += f" Made cheaper on request: {' and '.join(t.lower() for t in tiers)} places only" + \
+                (", and a lower cap for the stay." if cap else ".")
+        else:
+            money_line = f"You asked for a low budget, so I picked {' and '.join(t.lower() for t in tiers)} places only."
 
     cities = [(title, *load_city(title, pages[title]))]
     if len([p for p in cities[0][1] if p["kind"] != "sleep"]) < 8:

@@ -79,6 +79,22 @@ for message, days, first in [("planning a trip to italy with my gf for a week", 
                              ("Plan 4 days in Mexico City avoiding the touristy stuff", 4, "Mexico City"), ("hi", None, None)]:
     assert A.read_days(message) == days, message
     assert (A.read_places(message) or [None])[0] == first, (message, A.read_places(message))
+# The place after "N days in" wins: later words like "rock climb" are never used as the destination.
+assert A.named_place("5 days in kuzbekistan k want to rock climb")[0] == "kuzbekistan k want"
+assert "Rock" not in A.named_place("5 days in kuzbekistan k want to rock climb")
+assert A.named_place("a week across the Amalfi Coast, low budget")[0] == "Amalfi Coast"
+assert A.named_place("I love rock climbing") == []
+PAGES["Rock"] = SIGHTS
+real_get = A.get_json
+A.get_json = lambda host, **p: [p["search"], ["Kuwait"] if p.get("profile") == "fuzzy" else []] if p.get("action") == "opensearch" else real_get(host, **p)
+assert A.spelled(["k want"]) == (None, [])  # not close enough to be a typo
+A.get_json = lambda host, **p: [p["search"], ["Testville"] if p.get("profile") == "fuzzy" else []] if p.get("action") == "opensearch" else real_get(host, **p)
+assert "“testvile” means Testville" in answer("2 days in testvile").messages[0]
+A.get_json = real_get
+lost = answer("3 days in Nowherestan, I want to rock climb")
+assert "Nowherestan" in lost.messages[0] and "Day 1" not in text(lost), lost.messages[0]
+cheap = answer("2 days in Testville, low budget")
+assert "a low budget, so cheaper places" in cheap.messages[0] and "You asked for a low budget" in text(cheap), text(cheap)[:400]
 rules = A.read_by_rules("4 days from 12 Jan, 2 adults, $1,200 for everything", TODAY)
 assert (rules["days"], rules["people"], rules["budget"], rules["currency"], rules["covers"], rules["start"]) == \
     (4, 2, 1200, "USD", "whole trip", date(2027, 1, 12)), rules
