@@ -39,7 +39,7 @@ CITY = "{{geo|10|20}}\nThe market has many stalls and none of them are horribly 
 ])
 SIGHTS = "{{geo|10|20}} [[Bigcity/Centre|Centre]]\n" + "".join(
     place("see", f"Sight {i}", "A pleasant old building with a quiet courtyard.", i) for i in range(1, 9))
-PAGES = {"Testville": CITY, "Bigcity": SIGHTS, "Bigcity/Centre": place("eat", "Diner", "A plain room with very good soup every day.", 1),
+PAGES = {"Testville": CITY, "Testville2": CITY.replace("{{geo|10|20}}", "{{geo|10.1|20.1}}"), "Bigcity": SIGHTS, "Bigcity/Centre": place("eat", "Diner", "A plain room with very good soup every day.", 1),
          "Twin": "* [[Twin (north)]]\n* [[Twin (south)]]\n{{disamb}}"}
 
 
@@ -165,7 +165,7 @@ assert A.score(quiet_places[0], [], quiet=True) < A.score(quiet_places[1], [], q
 # Must-sees: kept even when the guide warns, with the warning, a timing tip and a quieter option.
 must = answer(FULL + ", must see the Huge Statue and Atlantis")
 assert "Huge Statue" in must.messages[1] and "The guide warns" in must.messages[1] and "Quieter nearby" in must.messages[1]
-assert "Not in the guide, so not timed: Atlantis" in must.messages[0]
+assert "Not in the guide, so not in the plan: Atlantis" in must.messages[0]
 assert "Big Tower" not in must.messages[1].split("Huge Statue")[0]  # the must-see goes first
 
 # Opening days from the guide's hours, and accent-free must-sees.
@@ -254,6 +254,42 @@ assert bad["covers"] is None and bad["start"] is None and bad["likes"] == [] and
 A.urllib.request.urlopen = real_urlopen
 os.environ.pop("ASI_ONE_API_KEY")
 os.environ.pop("GROQ_API_KEY")
+
+# The AI picks the stops from the guide's list; every pick is checked, and the rules fill what fails.
+assert A.tidy({"cities": [{"name": "Kyoto", "days": 3}, {"name": 5}, "Osaka"]})["cities"] == [("Kyoto", 3)]
+assert [c[0] for c in A.choose_cities(COUNTRY, 3, "", ["Nowhere", "Testville"])] == ["Testville"]  # Bigcity is too thin
+assert [c[0] for c in A.choose_cities(COUNTRY.replace("== Understand", "* [[Testville2]]\n== Understand"), 3, "", ["Nowhere", "Testville"])] == ["Testville", "Testville2"]
+assert [c[0] for c in A.choose_cities(COUNTRY, 3, "skip testville", ["Testville"])] == ["Bigcity"]  # a skip beats the AI
+saved_call, prompts = A.call_models, []
+
+
+def picker(slots):
+    def call(system, user, max_tokens, budget, models=A.MODELS):
+        if system != A.PICK_PROMPT:
+            return None, "no reading model"
+        prompts.append(user)
+        ids = {line.split(" | ")[4].split(":")[0].split(" (very")[0]: int(line.split(" | ")[0])
+               for line in user.splitlines() if line[:1].isdigit()}
+        return {"days": [{"day": 1, **{k: ids.get(v, v) for k, v in slots.items()}}]}, "fake picker"
+    return call
+
+
+rules_plan = [s["n"] for s in answer(FULL).trip["days"][0]["s"]]
+A.call_models = picker({"morning": "River Walk", "lunch": "Mario", "afternoon": "Old Mill", "evening": "Corner Bar"})
+good = answer(FULL)
+assert [s["n"] for s in good.trip["days"][0]["s"]] == ["River Walk", "Mario", "Old Mill", "Corner Bar"], good.trip
+assert "stops picked by fake picker" in good.note and "Gift Street" not in prompts[-1]  # traps never reach the AI
+A.call_models = picker({"morning": 999, "lunch": "x", "afternoon": "Mario", "evening": "Corner Bar"})
+mixed = [s["n"] for s in answer(FULL).trip["days"][0]["s"]]
+assert mixed[-1] == "Corner Bar" and len(mixed) == 4 and mixed[2] != "Mario", mixed  # bad ids and wrong slots are refilled
+A.call_models = lambda *a, **k: (None, "Groq: 429; ASI:One: TimeoutError")
+failed = answer(FULL)
+assert [s["n"] for s in failed.trip["days"][0]["s"]] == rules_plan and "stops picked by rules (Groq: 429" in failed.note
+calls = len(prompts)
+A.call_models = picker({"morning": "River Walk"})
+late = A.answer(FULL, "", TODAY, None, A.time.monotonic() - 20)
+assert len(prompts) == calls and "no time left" in late.note  # no AI call when the time limit is near
+A.call_models = saved_call
 
 # The chat side: acknowledge first, remember a question, then send the plan as several messages.
 logged, storage = [], {}
