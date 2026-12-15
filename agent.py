@@ -11,7 +11,7 @@ import json
 import math
 import os
 import re
-from difflib import SequenceMatcher
+from difflib import SequenceMatcher, get_close_matches
 import time
 import unicodedata
 import urllib.parse
@@ -72,6 +72,11 @@ CUISINE = re.compile(
     r"tibetan|turkish|ukrainian|vietnamese)", re.I)
 CLOSED = re.compile(r"permanently closed|closed (?:down|for renovation|until)|no longer (?:open|exists)", re.I)
 TIERS = ("Budget", "Mid-range", "Splurge")
+SAYS_WHEN = re.compile(r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\d{1,4}[/.-]\d{1,2}|\b(?:today|tonight|tomorrow|"
+                       r"next (?:week|month|weekend)|this (?:week|month|weekend)|mon|tue|wed|thu|fri|sat|sun)[a-z]*\b|"
+                       r"\b(?:christmas|new year|easter|diwali)\b", re.I)
+SAYS_WHO = re.compile(r"\b(?:\d+|one|two|three|four|five|six)\s+(?:of us|people|persons|adults?|friends|travell?ers|pax)\b|"
+                      r"\b(?:solo|alone|myself|couple|family|wife|husband|partner|gf|bf|girlfriend|boyfriend|friends|kids|children)\b", re.I)
 LOW_BUDGET = re.compile(r"\b(?:low|small|tight|limited|student)[- ]budget|\bcheap(?:ly)?\b|\bon a budget\b|\bshoestring\b|\bbackpack", re.I)
 
 
@@ -191,7 +196,7 @@ def add_fame(places):
 
 READ_PROMPT = """You read a traveller's request for a trip plan. Today is {today}.
 Reply with one JSON object and nothing else, with exactly these keys:
-place: the city or country they will visit, as a string
+place: the city or country they will visit, as a string; if it is misspelt, the real place whose spelling is closest
 days: number of days, as an integer
 people: how many people travel, as an integer
 kids: true if children come along
@@ -398,6 +403,11 @@ def read_request(text, today, earlier=""):
     for key, value in rules.items():
         if request.get(key) in (None, []) and key not in ("place", "kids"):
             request[key] = value
+    said = f"{earlier} {text}"
+    if request["start"] and not rules["start"] and not SAYS_WHEN.search(said):
+        request["start"] = None  # the model made up a date: say "no dates yet" instead
+    if request["people"] and not rules["people"] and not SAYS_WHO.search(said):
+        request["people"] = None  # the model guessed the group: say "I assumed 2 people" instead
     return request, f"read by {how}"
 
 
@@ -833,7 +843,11 @@ def answer(text, earlier="", today=None, extra=None):
         return Reply([not_found(request["place"] or guesses[0])], note=note)
 
     # Plan first: fill gaps with stated guesses, and let the card's buttons correct them.
-    assumed = [f"“{typed}” means {title}"] if typed else []
+    if not typed and request["place"] and request["place"].lower() not in f"{text} {earlier}".lower():
+        typed_words = (named_place(text) or named_place(earlier) or [""])[0].split()  # the words after "N days in"
+        typed = next(iter(get_close_matches(request["place"].lower(), typed_words, 1, 0.4) or
+                          get_close_matches(request["place"].lower(), re.findall(r"[^\W\d_]{4,}", f"{text} {earlier}".lower()), 1, 0.6)), None)
+    assumed = [f"“{typed}” means {title}"] if typed else []  # say how a misspelt place was read, so it can be corrected
     if not request["days"]:
         request["days"], _ = 3, assumed.append("3 days")
     if not request["people"]:
@@ -1339,6 +1353,12 @@ async def on_message(ctx: Context, sender: str, msg: ChatMessage):
 @chat.on_message(ChatAcknowledgement)
 async def on_ack(ctx: Context, sender: str, msg: ChatAcknowledgement):
     pass
+
+
+@agent.on_event("startup")
+async def keys_present(ctx: Context):
+    ctx.logger.info("Keys set: " + ", ".join(f"{k} {'yes' if os.getenv(k, '').strip() else 'no'}"
+                                             for k in ("ASI_ONE_API_KEY", "GROQ_API_KEY", "MS_PROJECT_ID", "MS_INGEST_KEY")))
 
 
 agent.include(chat, publish_manifest=True)

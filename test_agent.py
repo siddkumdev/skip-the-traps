@@ -208,7 +208,7 @@ reading = json.dumps({"place": "Testville", "days": 1, "people": 2, "kids": True
                       "budget_covers": "whole trip", "start_date": "2026-12-20", "likes": ["river"], "avoid": [],
                       "must_see": []})
 A.urllib.request.urlopen = models([f"Sure! {reading}"])
-request, how = A.read_request("a day in testville with the family", TODAY)
+request, how = A.read_request("a day in testville with the family from 20 Dec", TODAY)
 assert request["place"] == "Testville" and request["kids"] and request["start"] == date(2026, 12, 20), request
 assert "ASI:One asi1-mini" in how and calls[-1][0].startswith("https://api.asi1.ai") and calls[-1][1] == "Bearer asi-test"
 A.urllib.request.urlopen = models([TimeoutError(), reading])
@@ -223,6 +223,15 @@ def slow_failure(request, timeout):
 
 A.time.monotonic, A.urllib.request.urlopen = (lambda: fake_clock[0]), slow_failure
 A.MODEL_SECONDS = 4.5
+# A model's made-up date or group size is dropped unless the message says one.
+saved_ask = A.ask_model
+A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 1, "start": date(2026, 12, 16)}, "fake model")
+guessed, _ = A.read_request("2 days in testvile, I want to rock climb", TODAY)
+assert guessed["start"] is None and guessed["people"] is None, guessed
+kept, _ = A.read_request("2 days in testvile from 16 Dec, solo", TODAY)
+assert kept["start"] == date(2026, 12, 16) and kept["people"] == 1, kept
+assert "“testvile” means Testville" in answer("2 days in testvile, I want to rock climb").messages[0]
+A.ask_model = saved_ask
 assert A.ask_model("x", TODAY)[1] == "ASI:One: TimeoutError; Groq: no time left"
 A.time.monotonic, A.MODEL_SECONDS = real_clock, 6
 A.urllib.request.urlopen = models([OSError(), "not json at all"])
