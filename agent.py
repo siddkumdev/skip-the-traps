@@ -72,11 +72,14 @@ CUISINE = re.compile(
     r"tibetan|turkish|ukrainian|vietnamese)", re.I)
 CLOSED = re.compile(r"permanently closed|closed (?:down|for renovation|until)|no longer (?:open|exists)", re.I)
 TIERS = ("Budget", "Mid-range", "Splurge")
-SAYS_WHEN = re.compile(r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\d{1,4}[/.-]\d{1,2}|\b(?:today|tonight|tomorrow|"
-                       r"next (?:week|month|weekend)|this (?:week|month|weekend)|mon|tue|wed|thu|fri|sat|sun)[a-z]*\b|"
+SAYS_WHEN = re.compile(r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|"
+                       r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b|\d{1,4}[/.-]\d{1,2}|\b(?:today|tonight|tomorrow|"
+                       r"next (?:week|month|weekend)|this (?:week|month|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b|"
                        r"\b(?:christmas|new year|easter|diwali)\b", re.I)
 SAYS_WHO = re.compile(r"\b(?:\d+|one|two|three|four|five|six)\s+(?:of us|people|persons|adults?|friends|travell?ers|pax)\b|"
                       r"\b(?:solo|alone|myself|couple|family|wife|husband|partner|gf|bf|girlfriend|boyfriend|friends|kids|children)\b", re.I)
+TRIP_WORDS = re.compile(r"\b(?:trip|travel\w*|visit\w*|holiday|vacation|itinerary|days?|nights?|weeks?|weekend|going|go to|"
+                        r"fly\w*|tour\w*|explore|stay|plan)\b", re.I)
 LOW_BUDGET = re.compile(r"\b(?:low|small|tight|limited|student)[- ]budget|\bcheap(?:ly)?\b|\bon a budget\b|\bshoestring\b|\bbackpack", re.I)
 
 
@@ -403,6 +406,8 @@ def read_request(text, today, earlier=""):
     for key, value in rules.items():
         if request.get(key) in (None, []) and key not in ("place", "kids"):
             request[key] = value
+    if rules["covers"]:
+        request["covers"] = rules["covers"]  # their own words ("for everything", "total") beat the model's reading
     said = f"{earlier} {text}"
     if request["start"] and not rules["start"] and not SAYS_WHEN.search(said):
         request["start"] = None  # the model made up a date: say "no dates yet" instead
@@ -484,16 +489,17 @@ def load_city(title, wikitext):
         districts = re.findall(rf"\[\[({re.escape(title)}/[^|\]#]+)", wikitext)
         if districts:
             for page, body in read_pages(tuple(dict.fromkeys(districts))[:8]).items():
-                places += listings(body, title, page.split("/", 1)[1])
+                places += listings(body, title, page.split("/", 1)[-1])  # a redirect can drop the "City/" part
                 text += "\n" + body
     mark_foreign_food(places, text)
     add_fame(places)
     return places, text
 
 
-def choose_cities(wikitext, days):
-    """For a country: start at the first city listed, then add the nearest ones with enough to do."""
-    section = re.search(r"==\s*Cities\s*==(.*?)(?=\n==[^=]|\Z)", wikitext, re.S)
+def choose_cities(wikitext, days, said=""):
+    """For a country or huge city: the cities (or boroughs) the traveller named, else the first one listed,
+    then the nearest ones with enough to do."""
+    section = re.search(r"==\s*(?:Cities|Cities and towns|Towns|Boroughs|Districts)\s*==(.*?)(?=\n==[^=]|\Z)", wikitext, re.S)
     if not section:
         return []
     names = [n for n in re.findall(r"\[\[([^|\]#:]+)", section[1])]
@@ -505,11 +511,14 @@ def choose_cities(wikitext, days):
         geo = re.search(r"\{\{geo\|\s*([-\d.]+)\s*\|\s*([-\d.]+)", body)
         return {"lat": float(geo[1]), "lon": float(geo[2])} if geo else None
 
-    first, start = pages[0], spot(pages[0][1])
-    others = [p for p in pages[1:] if len(listings(p[1], p[0])) >= 10 and spot(p[1])]
+    named = [p for p in pages if re.search(rf"\b{re.escape(p[0].split(' (')[0])}\b", said, re.I)]
+    first = (named or pages)[0]
+    start = spot(first[1])
+    others = [p for p in pages if p != first and p not in named and len(listings(p[1], p[0])) >= 10 and spot(p[1])]
     if start:
         others.sort(key=lambda p: distance_km(start, spot(p[1])))
-    return [first] + others[:0 if days < 4 else 1 if days < 7 else 2]
+    extra = 0 if days < 4 else 1 if days < 7 else 2
+    return ([first] + named[1:] + others)[:max(1 + extra, min(len(named), 3))]
 
 
 def name_words(text):
@@ -610,12 +619,15 @@ def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, 
     ranked = sorted(places, key=lambda p: -score(p, likes, quiet))
     used, plan, waiting = set(must_names), [], list(must)
 
-    def take(kinds, anchor=None, daytime=False, slot="Afternoon"):
+    def take(kinds, anchor=None, daytime=False, slot="Afternoon", hub=False):
         options = [p for p in ranked if p["name"] not in used and p["kind"] in kinds
                    and not (weekday is not None and closed_on(p["hours"], weekday))
                    and not opens_too_late(p, slot, weekday)
                    and not (quiet and CROWDED.search(p["text"]) and not LOCAL.search(p["text"]))
                    and not (daytime and NIGHT_ONLY.search(p["text"]))]
+        if hub:  # start the day where there is more to do nearby, not at a lone sight out of town
+            options = [p for p in options if sum(q["name"] not in used and q is not p and distance_km(p, q) < 4
+                                                 for q in ranked) >= 3] or options
         if anchor:
             options = [p for p in options if distance_km(p, anchor) < 6]
             options.sort(key=lambda p: distance_km(p, anchor) * 1.5 - score(p, likes, quiet))
@@ -630,7 +642,7 @@ def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, 
             and famous["kind"] in ("see", "do") and famous["name"] not in used
         if worth_it:
             used.add(famous["name"])
-        morning = waiting.pop(0) if waiting else famous if worth_it else take(("see", "do"), daytime=True, slot="Morning")
+        morning = waiting.pop(0) if waiting else famous if worth_it else take(("see", "do"), daytime=True, slot="Morning", hub=True)
         if not morning:
             break
         afternoon = (waiting.pop(0) if waiting and distance_km(waiting[0], morning) < 6 else None) or take(("see", "do"), morning, daytime=True)
@@ -816,6 +828,8 @@ def answer(text, earlier="", today=None, extra=None):
         if key != "cheaper" and value not in (None, [], False):
             request[key] = value
     named = ([request["place"], request["place"].title()] if request["place"] else []) or named_place(text) or named_place(earlier)
+    if not named and not TRIP_WORDS.search(f"{text} {earlier}") and not any(request[k] for k in ("days", "budget", "start")):
+        return Reply([INTRO], note=note)  # the model found no trip here ("write me a poem"): don't guess from stray words
     guesses = named or read_places(text) + read_places(earlier)
     pages = read_pages(tuple(dict.fromkeys(guesses))) if guesses else {}
     first_guide = lambda found: next((t for t, body in found.items() if "{{geo" in body.lower() or listings(body, t)), None)
@@ -841,6 +855,12 @@ def answer(text, earlier="", today=None, extra=None):
         if SMALL_TALK.search(text) or not guesses:
             return Reply([INTRO], note=note)
         return Reply([not_found(request["place"] or guesses[0])], note=note)
+
+    if re.search(r"\{\{\s*\w*continent\b", pages[title], re.I):
+        section = re.search(r"==\s*Cities\s*==(.*?)(?=\n==[^=]|\Z)", pages[title], re.S)
+        examples = re.findall(r"\[\[([^|\]#:]+)", section[1])[:6] if section else []
+        return Reply([f"{title} is too big for one plan. Name a country or a city" +
+                      (", for example: " + ", ".join(examples) if examples else "") + f".\n\nLike this: {EXAMPLE}"], note=note)
 
     # Plan first: fill gaps with stated guesses, and let the card's buttons correct them.
     if not typed and request["place"] and request["place"].lower() not in f"{text} {earlier}".lower():
@@ -881,7 +901,7 @@ def answer(text, earlier="", today=None, extra=None):
     cities = [(title, *load_city(title, pages[title]))]
     if len([p for p in cities[0][1] if p["kind"] != "sleep"]) < 8:
         with ThreadPoolExecutor(3) as pool:  # Wikimedia asks for 3 requests at once at most
-            chosen = pool.map(lambda c: (c[0], *load_city(*c)), choose_cities(pages[title], days))
+            chosen = pool.map(lambda c: (c[0], *load_city(*c)), choose_cities(pages[title], days, f"{earlier} {text}"))
             cities = list(chosen) or cities
     cities = [c for c in cities if any(p["kind"] in ("see", "do") for p in c[1])]
     if not cities:
@@ -965,9 +985,16 @@ def answer(text, earlier="", today=None, extra=None):
                 + ", ".join(f"[{n}]({guide_link(n)})" for n, _, _ in cities))
     # Chat markdown joins single line breaks into one paragraph, so give every line its own.
     messages = [re.sub(r"(?<=[^\n])\n(?=[^\n])", "\n\n", m) for m in ("\n".join(head), *day_texts, "\n".join(tail))]
+    if not SEPARATE_MESSAGES:  # one chat message, as short as it gets: the card and the trip page carry every detail
+        brief = head[:2] + (["I assumed: " + "; ".join(assumed) + ". Tell me if that is wrong."] if assumed else [])
+        brief += [line for line in head if line.startswith(("I plan up to", "The guide only had"))]
+        brief += [money_line] if asked_cheaper else []
+        brief += ["Not in the guide, so not timed: " + ", ".join(lost) + "."] if lost else []
+        brief.append(f"**See your full plan:** [open it]({page}). Times, map, photos and directions, easy to share.")
+        messages = ["\n\n".join(brief)]
     saved = {k: request[k] for k in ("people", "kids", "budget", "currency", "covers", "days")}
     saved["start"], saved["cheaper"] = trip["st"], cheaper
-    return Reply(messages if SEPARATE_MESSAGES else ["\n\n---\n\n".join(messages)], note=note,
+    return Reply(messages, note=note,
                  card=trip_card(trip, page), trip=trip, request=saved)
 
 
