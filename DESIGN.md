@@ -18,7 +18,7 @@ It asks what the budget covers only when that is unclear. No answer means the wh
 
 **Stays:** the agent names the area and why, then gives ready-to-use search terms and Airbnb / Booking links with dates, guests and a price cap. The traveller picks the place. That is on purpose: where you sleep is personal.
 
-**AI:** ASI:One (asi1-mini) first, Groq (llama-3.1-8b-instant) if ASI:One fails, then simple word matching. Free only, no card.
+**AI:** Groq (Qwen3.8 27B) first, ASI:One (asi1-mini) if Groq fails, then simple word matching. Free only, no card. The bigger ASI:One models were too slow (asi1) or refused on the free key (asi1-ultra).
 
 **Later:** changing a plan by replying ("bus is 15 min late"). Luxor reading live timetables, only if time is left by Thursday.
 

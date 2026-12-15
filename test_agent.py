@@ -207,17 +207,17 @@ os.environ.update(ASI_ONE_API_KEY="asi-test", GROQ_API_KEY="groq-test")
 reading = json.dumps({"place": "Testville", "days": 1, "people": 2, "kids": True, "budget": 400, "currency": "USD",
                       "budget_covers": "whole trip", "start_date": "2026-12-20", "likes": ["river"], "avoid": [],
                       "must_see": []})
-A.urllib.request.urlopen = models([f"Sure! {reading}"])
+A.urllib.request.urlopen = models([f"<think>{{maybe}}</think> Sure! {reading}"])
 request, how = A.read_request("a day in testville with the family from 20 Dec", TODAY)
 assert request["place"] == "Testville" and request["kids"] and request["start"] == date(2026, 12, 20), request
-assert "ASI:One asi1-mini" in how and calls[-1][0].startswith("https://api.asi1.ai") and calls[-1][1] == "Bearer asi-test"
+assert "Groq qwen/qwen3.8-27b" in how and calls[-1][0].startswith("https://api.groq.com") and calls[-1][1] == "Bearer groq-test"
 A.urllib.request.urlopen = models([TimeoutError(), reading])
-assert "Groq llama-3.1-8b-instant" in A.read_request("x", TODAY)[1] and calls[-1][0].startswith("https://api.groq.com")
+assert "ASI:One asi1-mini" in A.read_request("x", TODAY)[1] and calls[-1][0].startswith("https://api.asi1.ai")
 fake_clock, real_clock = [0.0], A.time.monotonic
 
 
 def slow_failure(request, timeout):
-    fake_clock[0] += timeout  # ASI:One uses all its time, then fails
+    fake_clock[0] += timeout  # each model uses all its time, then fails
     raise TimeoutError()
 
 
@@ -234,7 +234,7 @@ assert "“testvile” means Testville" in answer("2 days in testvile, I want to
 A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "start": date(TODAY.year, 4, 1)}, "fake model")
 assert A.read_request("4 days in testville in early April", TODAY)[0]["start"] == date(TODAY.year + 1, 4, 1)  # never a past date
 A.ask_model = saved_ask
-assert A.ask_model("x", TODAY)[1] == "ASI:One: TimeoutError; Groq: no time left"
+assert A.ask_model("x", TODAY)[1] == "Groq: TimeoutError; ASI:One: TimeoutError"
 A.time.monotonic, A.MODEL_SECONDS = real_clock, 6
 A.urllib.request.urlopen = models([OSError(), "not json at all"])
 request, how = A.read_request("2 days in Testville, 2 adults", TODAY)

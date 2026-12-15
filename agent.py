@@ -199,7 +199,7 @@ def add_fame(places):
 
 READ_PROMPT = """You read a traveller's request for a trip plan. Today is {today}.
 Reply with one JSON object and nothing else, with exactly these keys:
-place: the city or country they will visit, as a string; if it is misspelt, the real place whose spelling is closest
+place: the city or country they will visit, as a string; if it is misspelt, the real place whose spelling is closest; if they name several cities, the country they are in (and put the cities in must_see)
 days: number of days, as an integer
 people: how many people travel, as an integer
 kids: true if children come along
@@ -213,8 +213,8 @@ must_see: names of places they want to visit for sure
 Use null (or [] for lists) for anything the traveller did not say. Never guess a number or a date.
 If there are several messages, combine them; when they disagree, the latest one wins."""
 MODELS = (  # (label, address, key setting, model setting, default model, seconds to wait)
+    ("Groq", "https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY", "GROQ_MODEL", "qwen/qwen3.8-27b", 3),
     ("ASI:One", "https://api.asi1.ai/v1/chat/completions", "ASI_ONE_API_KEY", "ASI_ONE_MODEL", "asi1-mini", 4),
-    ("Groq", "https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY", "GROQ_MODEL", "llama-3.1-8b-instant", 3),
 )
 MODEL_SECONDS = 6  # both models together; the guide needs the rest of the 20 seconds
 COVERS = ("whole trip", "daily spending", "including flights")
@@ -376,12 +376,15 @@ def ask_model(text, today):
         body = {"model": model, "temperature": 0, "max_tokens": 300, "messages": [
             {"role": "system", "content": READ_PROMPT.format(today=today.isoformat())},
             {"role": "user", "content": text}]}
+        if model.startswith("qwen/qwen3"):
+            body["reasoning_effort"] = "none"  # answer straight away: no thinking pass, which would cost seconds
         request = urllib.request.Request(url, json.dumps(body).encode(), {
             "Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": USER_AGENT})
         started = time.monotonic()
         try:
             with urllib.request.urlopen(request, timeout=seconds) as response:
                 reply = json.load(response)["choices"][0]["message"]["content"]
+            reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.S)
             return tidy(json.loads(re.search(r"\{.*\}", reply, re.S)[0])), \
                 f"{label} {model}, {time.monotonic() - started:.1f} s"
         except Exception as error:
@@ -406,6 +409,7 @@ def read_request(text, today, earlier=""):
     for key, value in rules.items():
         if request.get(key) in (None, []) and key not in ("place", "kids"):
             request[key] = value
+    request["kids"] = request["kids"] or rules["kids"]  # "with 2 kids" counts even if the model missed it
     if rules["covers"]:
         request["covers"] = rules["covers"]  # their own words ("for everything", "total") beat the model's reading
     said = f"{earlier} {text}"
