@@ -95,6 +95,7 @@ lost = answer("3 days in Nowherestan, I want to rock climb")
 assert "Nowherestan" in lost.messages[0] and "Day 1" not in text(lost), lost.messages[0]
 cheap = answer("2 days in Testville, low budget")
 assert "a low budget, so cheaper places" in cheap.messages[0] and "You asked for a low budget" in text(cheap), text(cheap)[:400]
+assert A.read_by_rules("must see Sagrada Familia, hate crowds", TODAY)["must_see"] == ["Sagrada Familia"]
 rules = A.read_by_rules("4 days from 12 Jan, 2 adults, $1,200 for everything", TODAY)
 assert (rules["days"], rules["people"], rules["budget"], rules["currency"], rules["covers"], rules["start"]) == \
     (4, 2, 1200, "USD", "whole trip", date(2027, 1, 12)), rules
@@ -233,6 +234,10 @@ assert kept["start"] == date(2026, 12, 16) and kept["people"] == 1, kept
 assert "“testvile” means Testville" in answer("2 days in testvile, I want to rock climb").messages[0]
 A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "start": date(TODAY.year, 4, 1)}, "fake model")
 assert A.read_request("4 days in testville in early April", TODAY)[0]["start"] == date(TODAY.year + 1, 4, 1)  # never a past date
+A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 2, "kids": True}, "fake model")
+assert A.read_request("me n my wife + 2 kids, 2 days in testville", TODAY)[0]["people"] == 4
+assert A.read_request("2 adults and 1 kid, 2 days in testville", TODAY)[0]["people"] == 3
+assert A.read_request("family of 4 with 2 kids, 2 days in testville", TODAY)[0]["people"] == 2  # the model's own count stays
 A.ask_model = saved_ask
 assert A.ask_model("x", TODAY)[1] == "Groq: TimeoutError; ASI:One: TimeoutError"
 A.time.monotonic, A.MODEL_SECONDS = real_clock, 6

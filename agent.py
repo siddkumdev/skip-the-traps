@@ -80,6 +80,7 @@ SAYS_WHO = re.compile(r"\b(?:\d+|one|two|three|four|five|six)\s+(?:of us|people|
                       r"\b(?:solo|alone|myself|couple|family|wife|husband|partner|gf|bf|girlfriend|boyfriend|friends|kids|children)\b", re.I)
 TRIP_WORDS = re.compile(r"\b(?:trip|travel\w*|visit\w*|holiday|vacation|itinerary|days?|nights?|weeks?|weekend|going|go to|"
                         r"fly\w*|tour\w*|explore|stay|plan)\b", re.I)
+NOT_A_PLACE = re.compile(r"(?:hate|avoid|no|not|without|love|like|want|prefer|budget|cheap|quiet|i\b|we\b|\d)", re.I)
 LOW_BUDGET = re.compile(r"\b(?:low|small|tight|limited|student)[- ]budget|\bcheap(?:ly)?\b|\bon a budget\b|\bshoestring\b|\bbackpack", re.I)
 
 
@@ -318,8 +319,8 @@ def read_by_rules(text, today):
         request["covers"] = "daily spending"
     wanted = re.search(r"\b(?:must[- ]sees?|must visit|have to see|want to see)\b:?\s+(.+?)(?:[.;!?]|$)", text, re.I | re.M)
     if wanted:
-        request["must_see"] = [re.sub(r"^the\s+", "", w.strip(), flags=re.I)
-                               for w in re.split(r",|\band\b", wanted[1]) if w.strip()][:8]
+        request["must_see"] = [re.sub(r"^the\s+", "", w.strip(), flags=re.I) for w in re.split(r",|\band\b", wanted[1])
+                               if w.strip() and not NOT_A_PLACE.match(w.strip())][:8]
     month = "|".join(MONTHS)
     when = re.search(rf"\b(\d{{4}})-(\d\d)-(\d\d)\b|\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({month})\w*|\b({month})\w*\s+(\d{{1,2}})\b", text, re.I)
     if when and when[1]:
@@ -410,6 +411,13 @@ def read_request(text, today, earlier=""):
         if request.get(key) in (None, []) and key not in ("place", "kids"):
             request[key] = value
     request["kids"] = request["kids"] or rules["kids"]  # "with 2 kids" counts even if the model missed it
+    kids = re.search(r"\b(\d+|" + "|".join(NUMBERS) + r")\s*(?:kids?|child(?:ren)?|little ones)\b", said := f"{earlier} {text}", re.I)
+    if kids and request["people"] and not re.search(r"\bfamily of\b|\b\d+ of us\b|\b\d+ people\b", said, re.I):
+        count = int(kids[1]) if kids[1].isdigit() else NUMBERS[kids[1].lower()]
+        adults = re.search(r"\b(\d+|" + "|".join(NUMBERS) + r")\s*adults?\b", said, re.I)
+        if adults or request["people"] <= 2:  # "me and my wife + 2 kids": the 2 counted are the adults
+            request["people"] = (int(adults[1]) if adults and adults[1].isdigit() else NUMBERS[adults[1].lower()] if adults
+                                 else request["people"]) + count
     if rules["covers"]:
         request["covers"] = rules["covers"]  # their own words ("for everything", "total") beat the model's reading
     said = f"{earlier} {text}"
