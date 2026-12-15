@@ -409,6 +409,11 @@ def read_request(text, today, earlier=""):
     if rules["covers"]:
         request["covers"] = rules["covers"]  # their own words ("for everything", "total") beat the model's reading
     said = f"{earlier} {text}"
+    if request["start"] and request["start"] < today:  # "early April" in December means next April
+        try:
+            request["start"] = request["start"].replace(year=today.year + (request["start"].replace(year=today.year) < today))
+        except ValueError:  # 29 Feb
+            request["start"] = None
     if request["start"] and not rules["start"] and not SAYS_WHEN.search(said):
         request["start"] = None  # the model made up a date: say "no dates yet" instead
     if request["people"] and not rules["people"] and not SAYS_WHO.search(said):

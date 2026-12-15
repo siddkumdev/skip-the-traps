@@ -231,6 +231,8 @@ assert guessed["start"] is None and guessed["people"] is None, guessed
 kept, _ = A.read_request("2 days in testvile from 16 Dec, solo", TODAY)
 assert kept["start"] == date(2026, 12, 16) and kept["people"] == 1, kept
 assert "“testvile” means Testville" in answer("2 days in testvile, I want to rock climb").messages[0]
+A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "start": date(TODAY.year, 4, 1)}, "fake model")
+assert A.read_request("4 days in testville in early April", TODAY)[0]["start"] == date(TODAY.year + 1, 4, 1)  # never a past date
 A.ask_model = saved_ask
 assert A.ask_model("x", TODAY)[1] == "ASI:One: TimeoutError; Groq: no time left"
 A.time.monotonic, A.MODEL_SECONDS = real_clock, 6
