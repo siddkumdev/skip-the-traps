@@ -255,6 +255,9 @@ A.urllib.request.urlopen = real_urlopen
 os.environ.pop("ASI_ONE_API_KEY")
 os.environ.pop("GROQ_API_KEY")
 
+assert A.read_action("3 days in Rome with my parents from 2 May, gelato") is None  # a new trip, not a change
+assert A.read_action("4 days in Paris with kids") is None
+assert A.read_action("from 2 May, 3 people")["action"] == "details" and A.read_action("with kids")["action"] == "kids"
 # The AI picks the stops from the guide's list; every pick is checked, and the rules fill what fails.
 assert A.tidy({"cities": [{"name": "Kyoto", "days": 3}, {"name": 5}, "Osaka"]})["cities"] == [("Kyoto", 3)]
 assert [c[0] for c in A.choose_cities(COUNTRY, 3, "", ["Nowhere", "Testville"])] == ["Testville"]  # Bigcity is too thin

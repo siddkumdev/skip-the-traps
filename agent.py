@@ -1398,7 +1398,7 @@ def read_action(text):
         if isinstance(data, dict) and "action" in data:
             return {k: str(v) for k, v in data.items()}
     found = FOLLOW_UP.search(text)
-    if not found:
+    if not found or named_place(text):  # "3 days in Rome ... from 2 May" is a new trip, not a change to the last one
         return None
     word = found.group(1).lower()
     numbers = {k: m.group(1) for k, pattern in (("day", r"day\D{0,4}(\d+)"), ("at", r"\bat\D{0,4}(\d+)"),
@@ -1531,7 +1531,8 @@ async def on_message(ctx: Context, sender: str, msg: ChatMessage):
     card = card or reply.card
     for index, message in enumerate(reply.messages):
         await ctx.send(sender, say(message, card if index == len(reply.messages) - 1 else None, kind))
-    ctx.logger.info(f"Request {reply.note}" + (f" · button {action['action']}" if action and saved else ""))
+    ctx.logger.info(f"Request {reply.note}" + (f" · button {action['action']}" if action and saved else "")
+                    + f" · chat {str(getattr(ctx, 'session', ''))[:8]}")
     # Agentverse may stop the agent when this function ends, so wait here, after the reply is out.
     ctx.logger.info(f"User counter: {await counting}")
 
