@@ -115,7 +115,7 @@ function el(tag, attrs, ...kids) {
     if (v === false || v == null) continue;
     if (k === "class") node.className = v;
     else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
-    else if (k === "href" || k === "src") { if (/^https:\/\//.test(v) || v.startsWith("#") || v.startsWith("blob:") || v.startsWith("data:")) node.setAttribute(k, v); }
+    else if (k === "href" || k === "src") { if (/^https:\/\//.test(v) || v.startsWith("#") || v.startsWith("blob:")) node.setAttribute(k, v); }
     else node.setAttribute(k, v === true ? "" : v);
   }
   for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) node.append(kid.nodeType ? kid : String(kid));
@@ -384,13 +384,17 @@ async function loadWeather() {
   const s = trip.days[0].s[0], end = addDays(trip.st, trip.d - 1);
   const ahead = (new Date(trip.st + "T12:00:00") - new Date()) / 864e5;
   let url, note;
+  const where = trip.days.some(d => d.c !== trip.days[0].c) ? ` in ${trip.days[0].c}` : "";
   if (ahead >= -1 && ahead <= 14) {
-    url = `https://api.open-meteo.com/v1/forecast?latitude=${s.la}&longitude=${s.lo}&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&start_date=${trip.st}&end_date=${end}`;
-    note = "Forecast from Open-Meteo.";
+    // Open-Meteo forecasts only 16 days ahead, so later trip days are left out.
+    const last = addDays(new Date().toISOString().slice(0, 10), 15), stop = end < last ? end : last;
+    url = `https://api.open-meteo.com/v1/forecast?latitude=${s.la}&longitude=${s.lo}&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&start_date=${trip.st}&end_date=${stop}`;
+    note = `Forecast${where} from Open-Meteo.`;
   } else {
     const back = iso => (+iso.slice(0, 4) - 1) + iso.slice(4);
     url = `https://archive-api.open-meteo.com/v1/archive?latitude=${s.la}&longitude=${s.lo}&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=auto&start_date=${back(trip.st)}&end_date=${back(end)}`;
-    note = "Not a forecast: the same dates last year, from Open-Meteo. A real forecast shows here 2 weeks before you go.";
+    note = `Not a forecast: the same dates last year${where}, from Open-Meteo.`;
+    note += " A real forecast shows here 2 weeks before you go.";
   }
   try {
     const d = (await (await fetch(url)).json()).daily;

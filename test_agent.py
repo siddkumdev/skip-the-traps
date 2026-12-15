@@ -256,6 +256,10 @@ assert "For 4 people" in sent[1].content[0].text and "button people" in logged[-
 sent = asyncio.run(chat("Make it cheaper please"))
 assert "Made cheaper on request: budget and mid-range places only" in sent[1].content[0].text, sent[1].content[0].text[:600]
 assert A.read_action("Running late, day 2") == {"action": "late", "day": "2"}
+# The planner can wrap a button's selection in a sentence.
+assert A.read_action('User selected {"action":"page"}') == {"action": "page"}
+assert A.read_action('Selected: {"action":"late_preview","day":"1","at":"0","minutes":"30"}')["minutes"] == "30"
+assert A.read_action("Use new times: late_apply, day 1, at 2, 15 min") == {"action": "late_apply", "day": "1", "at": "2", "minutes": "15"}
 assert A.read_action("3 days in Rome") is None and A.read_action("from 20 Dec")["action"] == "details"
 sent = asyncio.run(chat('{"action": "late", "day": "1"}'))
 assert json.loads(sent[1].content[1].metadata["card_payload"])["root"]["children"][1]["name"] == "at"

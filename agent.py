@@ -1136,12 +1136,14 @@ FOLLOW_UP = re.compile(r"\b(cheaper|add kids|with kids|running late|late_preview
 
 def read_action(text):
     """A button's selection as a dict: JSON for a direct chat, or the planner's prose. None for a new request."""
-    try:
-        data = json.loads(text)
+    # The planner may wrap the button's selection in a sentence, so also try each {...} inside the text.
+    for chunk in [text] + re.findall(r"\{[^{}]*\}", text):
+        try:
+            data = json.loads(chunk)
+        except ValueError:
+            continue
         if isinstance(data, dict) and "action" in data:
             return {k: str(v) for k, v in data.items()}
-    except ValueError:
-        pass
     found = FOLLOW_UP.search(text)
     if not found:
         return None
