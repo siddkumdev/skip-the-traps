@@ -894,7 +894,7 @@ def answer(text, earlier="", today=None, extra=None):
         "sk": [s.replace("**", "") for s in skips[:4]], "src": [n for n, _, _ in cities],
         "stay": [{"c": n, "a": a, "ex": {"n": e["name"], "q": reason(e)} if e else None,
                   "links": stay_links(a, n, {**request, "days": days}, cap)} for n, a, e in homes]})
-    head.append(f"\n**Trip page for your group:** [open it]({page}). Map, day ribbon, weather and calendar.")
+    head.append(f"\n**See it as a visual plan:** [open it]({page}). Map, photos, day timeline and weather, easy to share with your group.")
 
     tail = []
     if skips:
@@ -992,10 +992,12 @@ def stop_rows(d):
                                         f"{round(d['fr']['m'] / 30) / 2:g} h. Rest, wander, or catch up.", "style": "muted"}]})
         after = d["s"][i + 1]["mv"] if i + 1 < len(d["s"]) else d["home"]["mv"]
         onward = f"{after[0].lower().replace('public transport or taxi', 'transit or taxi')} {after[2]} min"
-        children = [{"type": "heading", "value": f"{clock(x['t'])} · {meal}{x['n']}", "level": 3},
-                    {"type": "text", "value": f"“{x['q']}”"}]
+        children = [{"type": "heading", "value": f"{clock(x['t'])} · {meal}{x['n']}", "level": 3}]
+        if x["im"] and x["k"] not in ("eat", "drink"):  # restaurants get no photo rather than a wrong one
+            children.append({"type": "image", "src": file_url(x["im"], 600), "alt": x["n"], "aspect_ratio": "16:9"})
+        children.append({"type": "text", "value": f"“{x['q']}”"})
         if x["b"]:
-            children.append({"type": "badge", "label": x["b"].capitalize(), "variant": "info" if "famous" in x["b"] else "success"})
+            children.append({"type": "badge", "label": x["b"].capitalize(), "variant": "info"})
         children.append({"type": "text", "value": f"Leave {clock(x['l'])} · then {onward}", "style": "muted"})
         items.append({"children": children})
     return items
@@ -1009,10 +1011,13 @@ def trip_card(trip, page):
     children = []
     if trip["ban"]:
         children.append({"type": "image", "src": file_url(trip["ban"]), "alt": trip["ti"], "aspect_ratio": "7:1"})
+    children += [{"type": "button", "label": "See it as a visual plan", "primary": True,
+                  "action": {"selection": {"action": "page"}, "redirect": page}},
+                 {"type": "text", "value": "Map, photos, day timeline and weather, on one page you can share.", "style": "muted"}]
     pair = next((p for p in trip["sw"] if p["go"]), trip["sw"][0] if trip["sw"] else None)
     if pair:
         badges = [{"type": "badge", "label": f"Skip: {pair['skip']['n']}", "variant": "warning"}]
-        badges += [{"type": "badge", "label": f"Go: {pair['go']['n']}", "variant": "success"}] if pair["go"] else []
+        badges += [{"type": "badge", "label": f"Go: {pair['go']['n']}", "variant": "info"}] if pair["go"] else []
         children.append({"type": "group", "direction": "row", "gap": 8, "children": badges})
     if trip["as"]:
         children.append({"type": "text", "value": "I assumed: " + "; ".join(trip["as"]) + ".", "style": "muted"})
@@ -1034,7 +1039,7 @@ def trip_card(trip, page):
     if not trip["k"]:
         tune.append({"type": "button", "label": "Add kids", "action": {"selection": {"action": "kids"}}})
     children.append({"type": "group", "direction": "row", "gap": 8, "children": tune})
-    children.append({"type": "button", "label": "Open trip page for your group", "primary": True,
+    children.append({"type": "button", "label": "Open the visual plan",
                      "action": {"selection": {"action": "page"}, "redirect": page}})
     days = f"{trip['d']} day{'s' if trip['d'] > 1 else ''}"
     return {"root": {"type": "section", "title": f"{days} in {trip['ti']}, minus the traps",

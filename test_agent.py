@@ -241,7 +241,7 @@ sent = asyncio.run(chat("@trips 2 days in Testville"))
 assert isinstance(sent[0], A.ChatAcknowledgement) and len(sent) == 2
 plan = sent[1].content[0].text
 assert "\n\n“" in plan and not A.re.search(r"[^\n]\n[^\n]", plan), plan[:300]  # no line gets merged into the one above
-assert "Day 2" in plan and "Skip or watch out" in plan and "\n---\n" in plan and "Trip page for your group" in plan
+assert "Day 2" in plan and "Skip or watch out" in plan and "\n---\n" in plan and "See it as a visual plan" in plan
 meta = sent[1].content[1].metadata
 assert meta["card_kind"] == "custom" and meta["card_protocol_version"] == "1" and "simple patterns" in logged[-2]
 card = json.loads(meta["card_payload"])
