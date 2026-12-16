@@ -97,7 +97,7 @@ cheap = answer("2 days in Testville, low budget")
 assert "a low budget, so cheaper places" in cheap.messages[0] and "You asked for a low budget" in text(cheap), text(cheap)[:400]
 assert A.read_by_rules("must see Sagrada Familia, hate crowds", TODAY)["must_see"] == ["Sagrada Familia"]
 COUNTRY = "== Cities ==\n* [[Testville]]\n* [[Bigcity]]\n== Understand ==\n"
-assert [c[0] for c in A.choose_cities(COUNTRY, 3, "a week, skip testville")] == ["Bigcity"]  # never a city they said to skip
+assert [c[0] for c in A.choose_cities(COUNTRY, 3, "a week, skip testville", avoid=["Testville"])] == ["Bigcity"]  # never a city to avoid
 assert [c[0] for c in A.choose_cities(COUNTRY, 3, "a week, love bigcity")] == ["Bigcity"]
 rules = A.read_by_rules("4 days from 12 Jan, 2 adults, $1,200 for everything", TODAY)
 assert (rules["days"], rules["people"], rules["budget"], rules["currency"], rules["covers"], rules["start"]) == \
@@ -210,7 +210,7 @@ real_urlopen = A.urllib.request.urlopen
 os.environ.update(ASI_ONE_API_KEY="asi-test", GROQ_API_KEY="groq-test")
 reading = json.dumps({"place": "Testville", "days": 1, "people": 2, "kids": True, "budget": 400, "currency": "USD",
                       "budget_covers": "whole trip", "start_date": "2026-12-20", "likes": ["river"], "avoid": [],
-                      "must_see": []})
+                      "must_see": [], "quotes": {"people": "with the family", "start_date": "from 20 Dec"}})
 A.urllib.request.urlopen = models([f"<think>{{maybe}}</think> Sure! {reading}"])
 request, how = A.read_request("a day in testville with the family from 20 Dec", TODAY)
 assert request["place"] == "Testville" and request["kids"] and request["start"] == date(2026, 12, 20), request
@@ -229,19 +229,22 @@ A.time.monotonic, A.urllib.request.urlopen = (lambda: fake_clock[0]), slow_failu
 A.MODEL_SECONDS = 4.5
 # A model's made-up date or group size is dropped unless the message says one.
 saved_ask = A.ask_model
-A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 1, "start": date(2026, 12, 16)}, "fake model")
+A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 1, "start": date(2026, 12, 16),
+                                    "quotes": {"start_date": "from 16 Dec", "people": "solo"}}, "fake model")
 guessed, _ = A.read_request("2 days in testvile, I want to rock climb", TODAY)
 assert guessed["start"] is None and guessed["people"] is None, guessed
 kept, _ = A.read_request("2 days in testvile from 16 Dec, solo", TODAY)
 assert kept["start"] == date(2026, 12, 16) and kept["people"] == 1, kept
 assert "“testvile” means Testville" in answer("2 days in testvile, I want to rock climb").messages[0]
-A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "start": date(TODAY.year, 4, 1)}, "fake model")
+A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "start": date(TODAY.year, 4, 1),
+                                    "quotes": {"start_date": "in early April"}}, "fake model")
 assert A.read_request("4 days in testville in early April", TODAY)[0]["start"] == date(TODAY.year + 1, 4, 1)  # never a past date
-A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 4, "kids": True}, "fake model")
+A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 4, "kids": True,
+                                    "quotes": {"people": "me n my wife + 2 kids"}}, "fake model")
 assert A.read_request("me n my wife + 2 kids, 2 days in testville", TODAY)[0]["people"] == 4  # the AI counts the group
-assert A.read_request("family of 4 with 2 kids, 2 days in testville", TODAY)[0]["people"] == 4  # never counted twice
-A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 3}, "fake model")
-assert A.read_request("3 days in testville with my parents", TODAY)[0]["people"] == 3  # family words count as saying who
+A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 3,
+                                    "quotes": {"people": "with my parents"}}, "fake model")
+assert A.read_request("3 days in testville with my parents", TODAY)[0]["people"] == 3
 def quoting(people=None, start=None, quotes=None):
     return lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": people,
                                  "start": start, "quotes": quotes or {}}, "fake model")
@@ -259,12 +262,9 @@ A.ask_model = quoting(start=date(2026, 12, 26), quotes={"start_date": "the weeke
 assert A.read_request("3 days in testville the weekend after next", TODAY)[0]["start"] == date(2026, 12, 26)
 A.ask_model = quoting(start=date(2026, 12, 19), quotes={"start_date": "a weekend"})
 assert A.read_request("a weekend in testville", TODAY)[0]["start"] is None
-A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 5, "budget": 400.0,
-                                    "quotes": {"people": "me and 4 mates"}}, "fake model")
-assert A.read_request("me and 4 mates, 3 days in testville, around €400 each", TODAY)[0]["budget"] == 2000
 A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 5, "budget": 2000.0,
                                     "quotes": {"people": "me and 4 mates"}}, "fake model")
-assert A.read_request("me and 4 mates, 3 days in testville, around €400 each", TODAY)[0]["budget"] == 2000  # not twice
+assert A.read_request("me and 4 mates, 3 days in testville, around €400 each", TODAY)[0]["budget"] == 2000  # the AI's total stands
 form = A.tidy({"quiet": True, "budget_level": "posh", "pace": "relaxed", "limited_walking": True,
                "search_terms": ["natural history", 5, ""], "new_trip": "yes"})
 assert form["quiet"] is True and form["budget_level"] is None and form["pace"] == "relaxed" and form["limited_walking"]
@@ -275,6 +275,16 @@ fresh, _ = A.read_request("3 days in testville", TODAY, earlier="2 days in bigci
 assert not fresh["kids"] and fresh["budget"] is None  # a new trip inherits nothing from the last one
 A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "new_trip": False}, "fake model")
 assert A.read_request("with kids", TODAY, earlier="2 days in testville, $500")[0]["budget"] == 500  # a change keeps the rest
+A.ask_model = quoting(start=date(2027, 6, 1), quotes={"start_date": "3 days in the first week of June"})
+assert A.read_request("testville, 3 days in the first week of June", TODAY)[0]["start"] == date(2027, 6, 1)
+A.ask_model = quoting(start=date(2026, 12, 20), quotes={"start_date": "$900"})
+assert A.read_request("3 days in testville, $900", TODAY)[0]["start"] is None  # money is no date
+A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": None}, "fake model")
+assert answer("write a poem about my trip days").messages == [A.INTRO]  # the AI found no trip: no guessing from words
+A.ask_model = quoting(people=4, quotes={"people": "with my parents... my sister is coming too"})
+assert A.read_request("my sister is coming too", TODAY, earlier="3 days in testville with my parents")[0]["people"] == 4
+A.ask_model = quoting(people=4, quotes={"people": "with my parents... and 2 cousins"})
+assert A.read_request("my sister is coming too", TODAY, earlier="3 days in testville with my parents")[0]["people"] is None
 A.ask_model = saved_ask
 assert A.ask_model("x", TODAY)[1] == "Groq: TimeoutError; ASI:One: TimeoutError"
 A.time.monotonic, A.MODEL_SECONDS = real_clock, 6
@@ -289,14 +299,13 @@ A.urllib.request.urlopen = real_urlopen
 os.environ.pop("ASI_ONE_API_KEY")
 os.environ.pop("GROQ_API_KEY")
 
-assert A.read_action("3 days in Rome with my parents from 2 May, gelato") is None  # a new trip, not a change
-assert A.read_action("4 days in Paris with kids") is None
+assert A.read_action("3 days in Rome with my parents from 2 May, gelato")["action"] == "details"  # the AI says if it is new
 assert A.read_action("from 2 May, 3 people")["action"] == "details" and A.read_action("with kids")["action"] == "details"
 # The AI picks the stops from the guide's list; every pick is checked, and the rules fill what fails.
 assert A.tidy({"cities": [{"name": "Kyoto", "days": 3}, {"name": 5}, "Osaka"]})["cities"] == [("Kyoto", 3)]
 assert [c[0] for c in A.choose_cities(COUNTRY, 3, "", ["Nowhere", "Testville"])] == ["Testville"]  # Bigcity is too thin
 assert [c[0] for c in A.choose_cities(COUNTRY.replace("== Understand", "* [[Testville2]]\n== Understand"), 3, "", ["Nowhere", "Testville"])] == ["Testville", "Testville2"]
-assert [c[0] for c in A.choose_cities(COUNTRY, 3, "skip testville", ["Testville"])] == ["Bigcity"]  # a skip beats the AI
+assert [c[0] for c in A.choose_cities(COUNTRY, 3, "skip testville", ["Testville"], avoid=["Testville"])] == ["Bigcity"]  # avoid beats the AI
 saved_call, prompts = A.call_models, []
 
 
@@ -377,7 +386,7 @@ assert A.read_action("Running late, day 2") == {"action": "late", "day": "2"}
 assert A.read_action('User selected {"action":"page"}') == {"action": "page"}
 assert A.read_action('Selected: {"action":"late_preview","day":"1","at":"0","minutes":"30"}')["minutes"] == "30"
 assert A.read_action("Use new times: late_apply, day 1, at 2, 15 min") == {"action": "late_apply", "day": "1", "at": "2", "minutes": "15"}
-assert A.read_action("3 days in Rome") is None and A.read_action("from 20 Dec")["action"] == "details"
+assert A.read_action("from 20 Dec")["action"] == "details" and A.read_action("make it cheaper") == {"action": "cheaper"}
 sent = asyncio.run(chat('{"action": "late", "day": "1"}'))
 assert json.loads(sent[1].content[1].metadata["card_payload"])["root"]["children"][1]["name"] == "at"
 sent = asyncio.run(chat('{"action": "late_preview", "day": "1", "at": "0", "minutes": "30"}'))

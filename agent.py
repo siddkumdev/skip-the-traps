@@ -73,13 +73,6 @@ CUISINE = re.compile(
     r"tibetan|turkish|ukrainian|vietnamese)", re.I)
 CLOSED = re.compile(r"permanently closed|closed (?:down|for renovation|until)|no longer (?:open|exists)", re.I)
 TIERS = ("Budget", "Mid-range", "Splurge")
-SAYS_WHEN = re.compile(r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|"
-                       r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b|\d{1,4}[/.-]\d{1,2}|\b(?:today|tonight|tomorrow|"
-                       r"next (?:week|month|weekend)|this (?:week|month|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b|"
-                       r"\b(?:christmas|new year|easter|diwali)\b", re.I)
-SAYS_WHO = re.compile(r"\b(?:\d+|one|two|three|four|five|six)\s+(?:of us|people|persons|adults?|friends|travell?ers|pax)\b|"
-                      r"\b(?:solo|alone|myself|couple|family|wife|husband|partner|gf|bf|girlfriend|boyfriend|friends|kids|children|"
-                      r"parents|mum|mom|dad|mother|father|sister|brother|grand\w+|son|daughter)\b", re.I)
 TRIP_WORDS = re.compile(r"\b(?:trip|travel\w*|visit\w*|holiday|vacation|itinerary|days?|nights?|weeks?|weekend|going|go to|"
                         r"fly\w*|tour\w*|explore|stay|plan)\b", re.I)
 NOT_A_PLACE = re.compile(r"(?:hate|avoid|no|not|without|love|like|want|prefer|budget|cheap|quiet|i\b|we\b|\d)", re.I)
@@ -220,7 +213,8 @@ limited_walking: true if someone in the group cannot walk much (older parents, s
 search_terms: up to 8 words a travel guide would use for places they would enjoy, for example
   "they love dinosaurs" gives ["natural history", "paleontology", "fossils", "science museum"]
 new_trip: only when there is an earlier message: true if the latest message asks for a different trip
-  (another place), and then read only the latest message; false if it changes the earlier trip
+  (another place) or is not about a trip at all, and then read only the latest message; false if it changes the earlier trip
+If the (latest) message is not about planning a trip, set place to null.
 cities: only when place is a country or region, your choice of where to stay, in travel order without doubling back,
   as [{{"name": "Kyoto", "days": 3}}] with days adding up to the trip; follow what they want to see or skip
   (for "the capital", name it); [] when place is one city
@@ -314,7 +308,10 @@ def next_date(month, day, today):
 def read_by_rules(text, today):
     """Fallback when no AI model answers: simple patterns for the usual ways people write these."""
     request = {"place": None, "days": read_days(text), "people": None, "kids": bool(re.search(r"\bkids?\b|\bchild", text, re.I)),
-               "budget": None, "currency": None, "covers": None, "start": None, "likes": [], "avoid": [], "must_see": []}
+               "budget": None, "currency": None, "covers": None, "start": None, "avoid": [], "must_see": [],
+               "likes": [w for w in re.findall(r"[a-z]{3,}", text.lower()) if w not in FILLER],
+               "quiet": bool(re.search(r"crowd|quiet|calm|peace", text, re.I)),
+               "budget_level": "low" if LOW_BUDGET.search(text) else None}
     people = re.search(r"\b(\d+|" + "|".join(NUMBERS) + r")\s*(?:people|persons|adults|of us|travell?ers|friends|pax)\b", text, re.I)
     if people:
         request["people"] = int(people[1]) if people[1].isdigit() else NUMBERS[people[1].lower()]
@@ -432,47 +429,41 @@ def backed(request, field, said):
     """The model's value counts when it quotes words that really are in the message. A date quote must not be
     the trip length or the money ("5 days", "$900"), which a model can copy to dress up a made-up date."""
     flat = lambda t: " ".join(re.findall(r"\w+", t.lower()))
-    quote = flat(request.get("quotes", {}).get(field) or "")
-    if not quote or f" {quote} " not in f" {flat(said)} ":
-        return False
-    return field != "start_date" or bool(SAYS_WHEN.search(quote)) or not re.search(
-        r"\b(?:\d+|an?|one|two|three|four|five|six|seven)\s+(?:days?|nights?|weeks?|weekends?)\b|"
-        r"\b(?:budget|usd|eur|dollars?|euros?)\b|[$€£₹]", request["quotes"][field], re.I)
+    parts = [flat(part) for part in re.split(r"\.\.\.|…", request.get("quotes", {}).get(field) or "")]
+    if not any(parts) or any(f" {part} " not in f" {flat(said)} " for part in parts if part):
+        return False  # every quoted piece ("my parents ... my sister is coming too") must be in the message
+    if field != "start_date":
+        return True
+    rest = re.sub(r"\b(?:\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:days?|nights?|weeks?|weekends?)\b|"
+                  r"[$€£₹]\s?\d[\d,.]*k?|\b\d[\d,.]*\s?k?\s?(?:usd|eur|gbp|inr|dollars?|euros?|pounds?|rupees?)\b",
+                  " ", request["quotes"][field], flags=re.I)
+    return bool(set(flat(rest).split()) - {"for", "in", "the", "of", "a", "around", "about", "budget", "trip", "total", "each"})
 
 
 def read_request(text, today, earlier=""):
-    """The model's reading, with gaps filled by simple patterns. Returns (request, how it was read).
+    """The AI's reading of the request. Returns (request, how it was read).
 
-    `earlier` is the message before a question about missing details. The latest message wins.
+    `earlier` is the last plan's message: the AI decides whether the latest one changes it or starts a new trip.
+    Code only checks what the AI cannot know for sure: dates in the past, and values with no words behind them.
     """
-    rules = read_by_rules(text, today)
-    if earlier:
-        old = read_by_rules(earlier, today)
-        for key, value in old.items():
-            if rules[key] in (None, [], False):
-                rules[key] = value
     request, how = ask_model(f"Earlier message: {earlier}\nLatest message: {text}" if earlier else text, today)
-    if not request:
+    if not request:  # no AI answered: the simple patterns are the emergency reader
+        rules = read_by_rules(text, today)
+        if earlier and not named_place(text):
+            for key, value in read_by_rules(earlier, today).items():
+                if rules[key] in (None, [], False):
+                    rules[key] = value
         return rules, f"read by simple patterns ({how})"
-    if earlier and request.get("new_trip"):  # a different trip: nothing from the earlier message carries over
-        rules, earlier = read_by_rules(text, today), ""
-    for key, value in rules.items():
-        if request.get(key) in (None, []) and key not in ("place", "kids"):
-            request[key] = value
-    request["kids"] = request["kids"] or rules["kids"]  # "with 2 kids" counts even if the model missed it
-    said = f"{earlier} {text}"
-    each = re.search(r"([\d,.]+)\s*k?\s*(?:[a-z]{3}\s*)?(?:each|per (?:person|head)|pp|a head|apiece)\b", said, re.I)
-    if each and request["budget"] and request["people"] and request["budget"] == number(each[1].replace(",", "")):
-        request["budget"] *= request["people"]  # backup: "€400 each" for 5 people is EUR 2,000 if the model forgot
+    said = text if request.get("new_trip") else f"{earlier} {text}"
     if request["start"] and request["start"] < today:  # "early April" in December means next April
         try:
             request["start"] = request["start"].replace(year=today.year + (request["start"].replace(year=today.year) < today))
         except ValueError:  # 29 Feb
             request["start"] = None
-    if request["start"] and not rules["start"] and not backed(request, "start_date", said) and not SAYS_WHEN.search(said):
-        request["start"] = None  # the model made up a date: say "no dates yet" instead
-    if request["people"] and not rules["people"] and not backed(request, "people", said) and not SAYS_WHO.search(said):
-        request["people"] = None  # the model guessed the group: say "I assumed 2 people" instead
+    if request["start"] and not backed(request, "start_date", said):
+        request["start"] = None  # no words behind the date: say "no dates yet" instead
+    if request["people"] and not backed(request, "people", said):
+        request["people"] = None  # no words behind the group: say "I assumed 2 people" instead
     return request, f"read by {how}"
 
 
@@ -562,7 +553,7 @@ def plain(name):
     return unicodedata.normalize("NFKD", name.split(" (")[0]).encode("ascii", "ignore").decode().lower().strip()
 
 
-def choose_cities(wikitext, days, said="", prefer=()):
+def choose_cities(wikitext, days, said="", prefer=(), avoid=()):
     """For a country or huge city: the AI's cities (`prefer`, in travel order) when the guide has them,
     else the cities (or boroughs) the traveller named, else the first one listed, then the nearest ones."""
     section = re.search(r"==\s*(?:Cities|Cities and towns|Towns|Boroughs|Districts)\s*==(.*?)(?=\n==[^=]|\Z)", wikitext, re.S)
@@ -580,8 +571,7 @@ def choose_cities(wikitext, days, said="", prefer=()):
         geo = re.search(r"\{\{geo\|\s*([-\d.]+)\s*\|\s*([-\d.]+)", body)
         return {"lat": float(geo[1]), "lon": float(geo[2])} if geo else None
 
-    skipped = {p[0] for p in pages if re.search(rf"\b(?:skip|skipping|avoid|not|no|except|without|minus)\s+(?:the\s+)?"
-                                                 rf"{re.escape(p[0].split(' (')[0])}\b", said, re.I)}
+    skipped = {p[0] for p in pages if plain(p[0]) in {plain(a) for a in avoid}}
     pages = [p for p in pages if p[0] not in skipped] or pages  # "skip Tokyo" leaves Tokyo out
     if not pages:
         return []
@@ -1006,10 +996,12 @@ def answer(text, earlier="", today=None, extra=None, started=None):
     for key, value in (extra or {}).items():
         if key != "cheaper" and value not in (None, [], False):
             request[key] = value
-    named = ([request["place"], request["place"].title()] if request["place"] else []) or named_place(text) or named_place(earlier)
-    if not named and not TRIP_WORDS.search(f"{text} {earlier}") and not any(request[k] for k in ("days", "budget", "start")):
+    by_ai = not note.startswith("read by simple patterns")
+    named = ([request["place"], request["place"].title()] if request["place"] else []) or \
+        ([] if by_ai else named_place(text) or named_place(earlier))
+    if not named and (by_ai or not TRIP_WORDS.search(f"{text} {earlier}") and not any(request[k] for k in ("days", "budget", "start"))):
         return Reply([INTRO], note=note)  # the model found no trip here ("write me a poem"): don't guess from stray words
-    guesses = named or read_places(text) + read_places(earlier)
+    guesses = named or read_places(text) + read_places(earlier)  # only without AI: with it, no place means no trip
     pages = read_pages(tuple(dict.fromkeys(guesses))) if guesses else {}
     first_guide = lambda found: next((t for t, body in found.items() if "{{geo" in body.lower() or listings(body, t)), None)
     title, typed = first_guide(pages), None
@@ -1055,8 +1047,7 @@ def answer(text, earlier="", today=None, extra=None, started=None):
         request["covers"], _ = "whole trip", assumed.append("the budget covers the whole trip, flights not included")
     if request["budget"] and not request["currency"]:
         request["currency"], _ = "USD", assumed.append("the budget is in US dollars")
-    level = request.get("budget_level")
-    low = not request["budget"] and (level == "low" or level is None and LOW_BUDGET.search(f"{text} {earlier}"))
+    low = not request["budget"] and request.get("budget_level") == "low"
     if not request["budget"]:
         assumed.append("a low budget, so cheaper places" if low else "no budget, so a mix of price ranges")
     if not request["start"]:
@@ -1065,10 +1056,8 @@ def answer(text, earlier="", today=None, extra=None, started=None):
     asked_cheaper = int((extra or {}).get("cheaper") or 0)
     cheaper = min(asked_cheaper + (1 if low else 0), 2)
 
-    likes = (request["likes"] or [w for w in re.findall(r"[a-z]{3,}", text.lower())
-                                  if w not in FILLER and w not in title.lower()]) + request.get("search_terms", [])
-    quiet = request["quiet"] if request.get("quiet") is not None else \
-        bool(re.search(r"crowd|quiet|calm|peace", " ".join(request["avoid"] + request["likes"]) + text, re.I))
+    likes = [w for w in request["likes"] if w.lower() not in title.lower()] + request.get("search_terms", [])
+    quiet = bool(request.get("quiet"))
     relaxed = request.get("pace") == "relaxed" or request.get("limited_walking")
     reach = 3 if request.get("limited_walking") else 10 if request.get("pace") == "packed" else 6  # km from the day's first stop
     cap, tiers, money_line = money_plan({**request, "days": days})
@@ -1085,7 +1074,8 @@ def answer(text, earlier="", today=None, extra=None, started=None):
     if len([p for p in cities[0][1] if p["kind"] != "sleep"]) < 8:
         with ThreadPoolExecutor(3) as pool:  # Wikimedia asks for 3 requests at once at most
             chosen = pool.map(lambda c: (c[0], *load_city(*c)), choose_cities(pages[title], days, f"{earlier} {text}",
-                                                                              [n for n, _ in request.get("cities") or []]))
+                                                                              [n for n, _ in request.get("cities") or []],
+                                                                              request["avoid"]))
             cities = list(chosen) or cities
     cities = [c for c in cities if any(p["kind"] in ("see", "do") for p in c[1])]
     if not cities:
@@ -1423,8 +1413,7 @@ def day_card(d, page):
 
 # ---------- follow-ups from buttons ----------
 
-FOLLOW_UP = re.compile(r"\b(cheaper|add kids|with kids|running late|late_preview|late_apply|late_keep|"
-                       r"\d+\s*(?:people|adults|persons|of us)|(?:from|arrive|arriving|on)\s+\d{1,2}\s*[a-z]{3})\b", re.I)
+FOLLOW_UP = re.compile(r"\b(cheaper|running late|late_preview|late_apply|late_keep)\b", re.I)  # button names
 
 
 def read_action(text):
@@ -1438,8 +1427,8 @@ def read_action(text):
         if isinstance(data, dict) and "action" in data:
             return {k: str(v) for k, v in data.items()}
     found = FOLLOW_UP.search(text)
-    if not found or named_place(text):  # "3 days in Rome ... from 2 May" is a new trip, not a change to the last one
-        return None
+    if not found:  # typed words: the AI reads them with the last plan and says if they start a new trip
+        return {"action": "details", "text": text}
     word = found.group(1).lower()
     numbers = {k: m.group(1) for k, pattern in (("day", r"day\D{0,4}(\d+)"), ("at", r"\bat\D{0,4}(\d+)"),
                                                 ("minutes", r"(\d+)\s*min")) if (m := re.search(pattern, text, re.I))}
