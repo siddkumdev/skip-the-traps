@@ -165,7 +165,7 @@ assert A.score(quiet_places[0], [], quiet=True) < A.score(quiet_places[1], [], q
 # Must-sees: kept even when the guide warns, with the warning, a timing tip and a quieter option.
 must = answer(FULL + ", must see the Huge Statue and Atlantis")
 assert "Huge Statue" in must.messages[1] and "The guide warns" in must.messages[1] and "Quieter nearby" in must.messages[1]
-assert "Not in the guide, so not in the plan: Atlantis" in must.messages[0]
+assert "Not in the guide, so not in the plan: [Atlantis](https://www.google.com/search?q=Atlantis+Testville)" in must.messages[0]
 assert "Big Tower" not in must.messages[1].split("Huge Statue")[0]  # the must-see goes first
 
 # Opening days from the guide's hours, and accent-free must-sees.
@@ -309,14 +309,14 @@ assert [c[0] for c in A.choose_cities(COUNTRY, 3, "skip testville", ["Testville"
 saved_call, prompts = A.call_models, []
 
 
-def picker(slots):
+def picker(slots, **extra):
     def call(system, user, max_tokens, budget, models=A.MODELS):
         if system != A.PICK_PROMPT:
             return None, "no reading model"
         prompts.append(user)
         ids = {A.re.sub(r" \((?:very )?famous\)$", "", line.split(" | ")[4].split(":")[0]): int(line.split(" | ")[0])
                for line in user.splitlines() if line[:1].isdigit()}
-        return {"days": [{"day": 1, **{k: ids.get(v, v) for k, v in slots.items()}}]}, "fake picker"
+        return {"days": [{"day": 1, **{k: ids.get(v, v) for k, v in slots.items()}}], **extra}, "fake picker"
     return call
 
 
@@ -337,8 +337,25 @@ calls = len(prompts)
 A.call_models = picker({"morning": "River Walk"})
 late = A.answer(FULL, "", TODAY, None, A.time.monotonic() - 20)
 assert len(prompts) == calls and "no time left" in late.note  # no AI call when the time limit is near
+A.call_models = picker({"morning": "River Walk"}, missing=["horse riding", "flying carpets"])
+wish = answer(FULL + ", I want to learn horse riding")
+assert wish.trip["nf"] == ["horse riding"], wish.trip["nf"]  # the AI's unmet wishes are shown, made-up ones dropped
+assert "[horse riding](https://www.google.com/search?q=horse+riding+Testville)" in wish.messages[0], wish.messages[0]
+A.call_models = picker({"morning": "River Walk"}, missing=[])
+assert answer(FULL).trip["nf"] == []
 A.call_models = saved_call
 town = A.listings(CITY, "Testville")
+far = {**next(p for p in town if p["name"] == "Old Mill"), "name": "Far Peak", "lat": 1.0}
+lone = [p for p in town if p["kind"] != "see"] + [far, next(p for p in town if p["name"] == "River Walk")]
+walk = next(p for p in lone if p["name"] == "River Walk")
+kept = A.plan_days(lone, 1, [], ai=[{"Morning": walk, "Afternoon": far}])
+assert "Far Peak" in [p["name"] for _, p in kept[0]], kept  # a far AI pick beats an empty slot
+pin = A.listings("* {{marker | name=Blue Lake | type=do | lat=43.05 | long=76.98 }} is a scenic lake high in the mountains, great for hiking.", "Testville")
+assert pin and pin[0]["kind"] == "do" and pin[0]["text"].startswith("Blue Lake is a scenic lake"), pin
+lake = {"name": "Blue Lake", "text": "A scenic lake. Great for hiking and climbing."}
+assert A.met("do mountain climbing", [lake]) is False and A.met("climbing", [lake]) and A.met("learn hiking", [lake])
+assert not A.met("horse riding", [lake]) and not A.met("learn", [lake])  # a wish of only filler words is never met
+assert answer(FULL + ", must see Testville").trip["nf"] == []  # the city itself is in the plan, not "not in the guide"
 mill, nonna = (next(p for p in town if p["name"] == n) for n in ("Old Mill", "Nonna"))
 light = A.plan_days(town, 1, [], ai=[{"Morning": mill, "Lunch": nonna, "Afternoon": None, "Evening": None}], relaxed=True)
 assert [p["name"] for _, p in light[0]] == ["Old Mill", "Nonna"], light  # a relaxed day keeps the AI's empty slots

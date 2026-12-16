@@ -197,7 +197,8 @@ function render(forceToday) {
       el("h1", {}, t.ti, el("em", {}, "minus the traps")),
       el("div", { class: "facts caps" }, facts.map(f => el("span", {}, f))),
       el("p", { class: "trust" }, "Every stop is quoted from Wikivoyage, written by travellers. Nothing sponsored, nothing invented. Times are estimates with slack built in."),
-      t.as && t.as.length ? el("p", { class: "assume" }, "Assumed: " + t.as.join("; ") + ". Change these in the chat.") : null));
+      t.as && t.as.length ? el("p", { class: "assume" }, "Assumed: " + t.as.join("; ") + ". Change these in the chat.") : null,
+      t.nf && t.nf.length ? el("p", { class: "assume" }, "Not in the guide, so not in the plan: " + t.nf.join(", ") + ". Look for a local tour.") : null));
 
   const main = el("div", {}), side = el("aside", { class: "side" }, el("div", { id: "map", role: "region", "aria-label": "Map of the day" }));
   const today = todayCard(forceToday);
