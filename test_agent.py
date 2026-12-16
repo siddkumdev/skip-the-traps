@@ -362,7 +362,20 @@ assert row["s"][1]["la"] is None and row["s"][1]["ad"] == "Abylai Khan 104, Alma
 lake = {"name": "Blue Lake", "text": "A scenic lake. Great for hiking and climbing."}
 assert A.met("do mountain climbing", [lake]) is False and A.met("climbing", [lake]) and A.met("learn hiking", [lake])
 assert not A.met("horse riding", [lake]) and not A.met("learn", [lake])  # a wish of only filler words is never met
-assert answer(FULL + ", must see Testville").trip["nf"] == []  # the city itself is in the plan, not "not in the guide"
+assert answer(FULL + ", must see Testville").trip["nf"] == []
+assert not A.matches("Easy when hitchhiking with locals.", "hiking") and A.matches("Good hiking trails.", "hiking")
+assert A.matches("Treks and hikes start here.", "trekking") and A.matches("Day hikes.", "hiking") and not A.matches("Winter only.", "wine")
+assert not A.matches("Beshbarmak, a horse meat dish.", "horse riding") and A.matches("Horseback tours.", "horse riding", ["horseback"])
+town_text = "{{geo|38.70|-9.10}}\n==Go next==\n* Great day hikes in the hills above town, an hour by bus."
+assert A.wish_ideas(["hiking"], {}, [("Testville", [], town_text)], A.time.monotonic())["hiking"]["pg"] == "Testville"
+saved = A.get_json, A.read_pages, A.country_of
+A.get_json = lambda host, **p: {"query": {"search": [{"title": "Bordertown"}, {"title": "Beachtown"}]}}
+A.read_pages = lambda titles: {t: "{{geo|38.75|-9.20}}\n* {{do | name=Wave School | lat=38.66 | long=-9.24 | content=Surf lessons for beginners every morning, boards included. }}"
+                               for t in titles}
+A.country_of = lambda titles: {"Testville": "Q1", "Bordertown": "Q2", "Beachtown": "Q1"}
+idea = A.wish_ideas(["surf lesson"], {"surf lesson": ["surf"]}, [("Testville", [], "{{geo|38.70|-9.10}}\nA quiet town.")], A.time.monotonic())
+A.get_json, A.read_pages, A.country_of = saved
+assert idea["surf lesson"]["pg"] == "Beachtown" and idea["surf lesson"]["n"] == "Wave School" and 10 <= idea["surf lesson"]["km"] <= 15, idea  # the city itself is in the plan, not "not in the guide"
 mill, nonna = (next(p for p in town if p["name"] == n) for n in ("Old Mill", "Nonna"))
 light = A.plan_days(town, 1, [], ai=[{"Morning": mill, "Lunch": nonna, "Afternoon": None, "Evening": None}], relaxed=True)
 assert [p["name"] for _, p in light[0]] == ["Old Mill", "Nonna"], light  # a relaxed day keeps the AI's empty slots

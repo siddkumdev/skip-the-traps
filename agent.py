@@ -789,8 +789,11 @@ and closer still if someone cannot walk much. For a relaxed trip you may set aft
 Use every place at most once, and on each day only places in that day's city. Put every must-see in.
 Unless they ask for famous sights, prefer places the guide says locals love over very famous, crowded ones.
 Under "missing", list each thing they asked to do or see, in their own words, that no place in the list offers.
+Under "words", give for each missing wish up to 3 words a travel guide would use for that activity (not food), like
+"trekking": ["hiking", "trail", "trek"].
 Reply with one JSON object and nothing else, with an entry for every day and only ids from the list:
-{"days": [{"day": 1, "morning": 12, "lunch": 30, "afternoon": 7, "evening": 41}], "missing": ["horse riding"]}"""
+{"days": [{"day": 1, "morning": 12, "lunch": 30, "afternoon": 7, "evening": 41}], "missing": ["horse riding"],
+ "words": {"horse riding": ["horseback", "stables", "equestrian"]}}"""
 PICK_MODELS = MODELS  # same order as reading: Groq first, ASI:One if it fails
 PICK_LIMIT = 96  # places shown to the AI per plan; with short snippets this is about 3,000 tokens, and Groq allows 8,000 a minute
 SLOTS = ("Morning", "Lunch", "Afternoon", "Evening")
@@ -799,17 +802,97 @@ SLOTS = ("Morning", "Lunch", "Afternoon", "Evening")
 def snippet(place, likes):
     """What the AI sees of a place: the sentence that matches the traveller's interests, else the start."""
     stems = {w[:5] for like in likes for w in re.findall(r"[a-z]{4,}", like.lower())}
-    hits = [t for t in sentences(place["text"]) if any(stem in t.lower() for stem in stems)][:2]
+    hits = [t for t in sentences(place["text"]) if any(re.search(rf"\b{re.escape(stem)}", t, re.I) for stem in stems)][:2]
     return " … ".join(shorten(t, 60) for t in hits) if hits else shorten(place["text"], 50)
 
 
 WISH_VERBS = {"learn", "want", "explore", "visit", "experience", "enjoy", "some", "lots", "lesson", "lessons"}
 
 
-def met(wish, stops):
-    """True when one planned stop's guide text names every key word of the wish ("climbing" in "great for climbing")."""
-    stems = {w[:5] for w in re.findall(r"[a-z]{4,}", wish.lower()) if w not in WISH_VERBS}
-    return bool(stems) and any(all(st in f"{p['name']} {p['text']}".lower() for st in stems) for p in stops)
+def stem(word):
+    """A rough word root, so "hikes", "hiking" and "hike" meet, but "hitchhiking" and "winter" do not."""
+    root = re.sub(r"(?:ing|ers|er|es|ed|e|s)$", "", word.lower())
+    return root[:-1] if len(root) > 3 and root[-1] == root[-2] else root  # "trekk" -> "trek"
+
+
+def matches(text, wish, words=()):
+    """The text names the wish: all its key words, or one of the AI's guide words for it."""
+    seen = {stem(w) for w in re.findall(r"[a-z]{3,}", text.lower())}
+    own = [stem(w) for w in re.findall(r"[a-z]{4,}", wish.lower()) if w not in WISH_VERBS]
+    return bool(own) and all(o in seen for o in own) \
+        or any(stem(w) in seen for x in words for w in re.findall(r"[a-z]{4,}", x.lower()))
+
+
+def met(wish, stops, words=()):
+    """True when one planned stop's guide text names the wish ("climbing" in "great for climbing")."""
+    return any(matches(f"{p['name']} {p['text']}", wish, words) for p in stops)
+
+
+def country_of(titles):
+    """{guide page: its country's Wikidata id}, from Wikidata; {} when the lookup fails."""
+    try:
+        d = get_json("en.wikivoyage.org", action="query", prop="pageprops", ppprop="wikibase_item", titles="|".join(titles))
+        items = {p.get("pageprops", {}).get("wikibase_item"): p["title"] for p in d["query"]["pages"]}
+        items.pop(None, None)
+        query = "SELECT ?i ?c WHERE { VALUES ?i { %s } ?i wdt:P17 ?c }" % " ".join(f"wd:{q}" for q in items)
+        url = "https://query.wikidata.org/sparql?" + urllib.parse.urlencode({"query": query, "format": "json"})
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": USER_AGENT}), timeout=4) as r:
+            rows = json.load(r)["results"]["bindings"]
+        return {items[b["i"]["value"].rsplit("/", 1)[1]]: b["c"]["value"].rsplit("/", 1)[1] for b in rows}
+    except Exception:
+        return {}
+
+
+def wish_ideas(wishes, words, cities, started):
+    """For wishes the plan cannot meet: the guide's own words about them, from the trip's pages (a day trip, a
+    "Go next"), else from guide pages within 150 km in the same country. Returns {wish: idea}."""
+    ideas = {}
+    for wish in wishes:
+        for name, _, text in cities:
+            hit = next((t for t in sentences(clean(text)) if 30 < len(t) < 400 and matches(t, wish)), None)
+            if hit:
+                ideas[wish] = {"w": wish, "q": shorten(hit.lstrip("* "), 200), "pg": name, "km": None}
+                break
+    geo = re.search(r"\{\{geo\|\s*([-\d.]+)\s*\|\s*([-\d.]+)", cities[0][2]) if cities else None
+    rest = [w for w in wishes if w not in ideas][:3]
+    if not (rest and geo) or TOTAL_SECONDS - 4 - (time.monotonic() - started) < 3:
+        return ideas
+    centre, loaded = {"lat": float(geo[1]), "lon": float(geo[2])}, {plain(n) for n, _, _ in cities}
+    try:
+        found = {}
+        for wish in rest:  # the guide's own search, limited to pages near the trip
+            own = " ".join(w for w in re.findall(r"[a-z]{4,}", wish.lower()) if w not in WISH_VERBS)
+            for term in dict.fromkeys(t for t in (own, *words.get(wish, ())) if t):  # their words first, then the AI's
+                d = get_json("en.wikivoyage.org", action="query", list="search", srlimit=5,
+                             srsearch=f'"{term}" nearcoord:150km,{centre["lat"]},{centre["lon"]}')
+                found[wish] = [r["title"] for r in d.get("query", {}).get("search", []) if plain(r["title"]) not in loaded][:4]
+                if found[wish]:
+                    break
+        titles = tuple(dict.fromkeys(t for ts in found.values() for t in ts))
+        if not titles:
+            return ideas
+        bodies = read_pages(titles)
+        home = country_of([cities[0][0], *bodies])
+        for wish, titles in found.items():
+            w, options = words.get(wish, ()), []
+            for title in titles:
+                body = bodies.get(title)
+                if not body or home.get(title) and home.get(cities[0][0]) and home[title] != home[cities[0][0]]:
+                    continue  # across a border: not part of this trip
+                place = next((p for p in listings(body, title) if p["kind"] in ("see", "do")
+                              and matches(f"{p['name']} {p['text']}", wish, w)), None)
+                line = place["text"] if place else next((t for t in sentences(clean(body))
+                                                         if 30 < len(t) < 400 and matches(t, wish)), None)
+                spot = place or (lambda g: g and {"lat": float(g[1]), "lon": float(g[2])})(
+                    re.search(r"\{\{geo\|\s*([-\d.]+)\s*\|\s*([-\d.]+)", body))
+                if line:
+                    options.append({"w": wish, "q": shorten(line.lstrip("* "), 200), "pg": title,
+                                    "km": round(distance_km(centre, spot)) if spot else None, "n": place["name"] if place else ""})
+            if options:  # a named place beats a general line
+                ideas[wish] = min(options, key=lambda o: (not o["n"], o["km"] if o["km"] is not None else 999))
+    except Exception as error:  # the extra search is a bonus; the plan stands without it
+        print(f"wish search failed: {error}")
+    return ideas
 
 
 def pick_stops(said, cities, shares, must, likes, quiet, budget):
@@ -837,7 +920,7 @@ def pick_stops(said, cities, shares, must, likes, quiet, budget):
     must_text = ", ".join(f"{candidates.index(p) + 1} ({p['name']})" for p in must if p in candidates) or "none"
     user = (f"Traveller's message: {said.strip()}\nPlan: {plan_days_text}\nMust-see: {must_text}\n"
             "Places, as id | kind | city: area | price | name: what the guide says\n" + "\n".join(lines))
-    data, how = call_models(PICK_PROMPT, user, 150 + 40 * len(day_city), budget, PICK_MODELS)
+    data, how = call_models(PICK_PROMPT, user, 220 + 40 * len(day_city), budget, PICK_MODELS)
     picks, seen = [{} for _ in day_city], set()
     for entry in (data or {}).get("days") or []:
         n = entry.get("day") if isinstance(entry, dict) else None
@@ -854,7 +937,10 @@ def pick_stops(said, cities, shares, must, likes, quiet, budget):
     said_words = name_words(said)
     missing = [w.strip() for w in (data or {}).get("missing") or [] if isinstance(w, str) and w.strip()
                and name_words(w) & said_words]  # only wishes the traveller really wrote
-    return (picks, how, missing) if seen else ([], how if not data else f"{how}, but no usable picks", missing)
+    raw = (data or {}).get("words")
+    words = {w: [x.strip().lower() for x in raw.get(w, []) if isinstance(x, str) and x.strip()][:3]
+             for w in missing} if isinstance(raw, dict) else {}
+    return (picks, how, missing, words) if seen else ([], how if not data else f"{how}, but no usable picks", missing, words)
 
 
 def quieter_near(place, places):
@@ -1147,10 +1233,10 @@ def answer(text, earlier="", today=None, extra=None, started=None):
                 p["tips"].append(f"Quieter nearby: {other['name']}, “{reason(other)}”")
 
     left = TOTAL_SECONDS - 2.5 - (time.monotonic() - started)  # building and sending the reply takes the rest
-    picks, how, missing = pick_stops(f"{earlier} {text}", [(n, allowed([p for p in places if p["kind"] != "sleep"], request["avoid"],
+    picks, how, missing, wish_words = pick_stops(f"{earlier} {text}", [(n, allowed([p for p in places if p["kind"] != "sleep"], request["avoid"],
                                                               [m for m in must if m["city"] == n], tiers))
                                                   for n, places, _ in cities], shares, must, likes, quiet, min(left, 7)) \
-        if left >= 2 else ([], "no time left", [])
+        if left >= 2 else ([], "no time left", [], {})
     note += f"; stops picked by {how}" if picks else f"; stops picked by rules ({how})"
 
     day_texts, skips, day, homes, trip_days, swaps, offset, in_plan = [], [], 0, [], [], [], 0, []
@@ -1178,7 +1264,11 @@ def answer(text, earlier="", today=None, extra=None, started=None):
         swaps += trap_swaps(places)
 
     who = f"{request['people']} {'person' if request['people'] == 1 else 'people'}" + (" with kids" if request["kids"] else "")
-    lost += [w for w in missing if plain(w) not in {plain(x) for x in lost} and not met(w, in_plan)]
+    unmet = [w for w in missing if plain(w) not in {plain(x) for x in lost} and not met(w, in_plan, wish_words.get(w, ()))]
+    ideas = wish_ideas(unmet, wish_words, cities, started)
+    lost += [w for w in unmet if w not in ideas]
+    idea_lines = [f"**{i['w'][:1].upper()}{i['w'][1:]}:** “{i['q']}” ([{i['pg']} guide]({guide_link(i['pg'])})"
+                  + (f", about {i['km']} km away)" if i["km"] else ")") for i in ideas.values()]
     lost_line = "My travel guide lists no place for: " + ", ".join(
         f"[{w}](https://www.google.com/search?q={urllib.parse.quote_plus(f'{w} {title}')})" for w in lost) + "."
     head = [f"## {days} day{'s' if days > 1 else ''} in {title}, minus the traps",
@@ -1202,6 +1292,8 @@ def answer(text, earlier="", today=None, extra=None, started=None):
     head.append(f"\n**Money:** {money_line}")
     if lost:
         head.append(lost_line + " They may well exist there: the links search for local tours. Use a free hour for them.")
+    if idea_lines:
+        head.append("**For your wishes, from the guide** (not on the timed plan, so add them on a free day):\n" + "\n".join(idea_lines))
     head.append("Your days follow, one message each." if SEPARATE_MESSAGES else "Your days follow.")
     if day < days:
         head.append(f"The guide only had enough good places for {day} of your {days} days.")
@@ -1210,7 +1302,7 @@ def answer(text, earlier="", today=None, extra=None, started=None):
         "v": 1, "ti": title, "d": day, "pp": request["people"], "k": bool(request["kids"]),
         "st": request["start"].isoformat() if request["start"] else "",
         "bu": f"{request['currency']} {request['budget']:,.0f} for the {request['covers']}" if request["budget"] else "",
-        "as": assumed, "nf": lost, "ban": banner(pages[title]), "mo": money_line, "days": trip_days, "sw": swaps[:3],
+        "as": assumed, "nf": lost, "wi": list(ideas.values()), "ban": banner(pages[title]), "mo": money_line, "days": trip_days, "sw": swaps[:3],
         "sk": [s.replace("**", "") for s in skips[:4]], "src": [n for n, _, _ in cities],
         "stay": [{"c": n, "a": a, "ex": {"n": e["name"], "q": reason(e)} if e else None,
                   "links": stay_links(a, n, {**request, "days": days}, cap)} for n, a, e in homes]})
@@ -1227,6 +1319,7 @@ def answer(text, earlier="", today=None, extra=None, started=None):
         brief = head[:2] + (["I assumed: " + "; ".join(assumed) + ". Tell me if that is wrong."] if assumed else [])
         brief += [line for line in head if line.startswith(("I plan up to", "The guide only had"))]
         brief += [money_line] if asked_cheaper else []
+        brief += ["**For your wishes, from the guide:**\n" + "\n".join(idea_lines)] if idea_lines else []
         brief += [lost_line + " They may well exist there: the links search for local tours."] if lost else []
         brief.append(f"**See your full plan:** [open it]({page}). Times, map, photos and directions, easy to share.")
         messages = ["\n\n".join(brief)]
@@ -1350,6 +1443,9 @@ def trip_card(trip, page):
         children.append({"type": "group", "direction": "row", "gap": 8, "children": badges})
     if trip["as"]:
         children.append({"type": "text", "value": "I assumed: " + "; ".join(trip["as"]) + ".", "style": "muted"})
+    for i in trip.get("wi", []):
+        children.append({"type": "text", "value": f"For {i['w']}: “{i['q']}” ({i['pg']} guide"
+                                                  + (f", about {i['km']} km away)" if i["km"] else ")")})
     if trip.get("nf"):
         children.append({"type": "text", "value": "My travel guide lists no place for: " + ", ".join(trip["nf"]) + ". They may well exist there; look for a local tour.", "style": "muted"})
     items = []

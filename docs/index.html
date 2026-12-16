@@ -199,6 +199,9 @@ function render(forceToday) {
       el("div", { class: "facts caps" }, facts.map(f => el("span", {}, f))),
       el("p", { class: "trust" }, "Every stop is quoted from Wikivoyage, written by travellers. Nothing sponsored, nothing invented. Times are estimates with slack built in."),
       t.as && t.as.length ? el("p", { class: "assume" }, "Assumed: " + t.as.join("; ") + ". Change these in the chat.") : null,
+      ...(t.wi || []).map(i => el("p", { class: "assume" }, `For ${i.w}: “${i.q}” `,
+        el("a", { href: "https://en.wikivoyage.org/wiki/" + encodeURIComponent(i.pg.replace(/ /g, "_")) }, `${i.pg} guide`),
+        i.km ? `, about ${i.km} km away.` : ".")),
       t.nf && t.nf.length ? el("p", { class: "assume" }, "My travel guide lists no place for: " + t.nf.join(", ") + ". They may well exist there; look for a local tour.") : null));
 
   const main = el("div", {}), side = el("aside", { class: "side" }, el("div", { id: "map", role: "region", "aria-label": "Map of the day" }));
