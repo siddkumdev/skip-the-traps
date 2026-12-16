@@ -420,7 +420,8 @@ def backed(request, field, said):
     if not quote or f" {quote} " not in f" {flat(said)} ":
         return False
     return field != "start_date" or bool(SAYS_WHEN.search(quote)) or not re.search(
-        r"\b(?:days?|nights?|weeks?|weekend|budget|usd|eur|dollars?|euros?)\b|[$€£₹]", request["quotes"][field], re.I)
+        r"\b(?:\d+|an?|one|two|three|four|five|six|seven)\s+(?:days?|nights?|weeks?|weekends?)\b|"
+        r"\b(?:budget|usd|eur|dollars?|euros?)\b|[$€£₹]", request["quotes"][field], re.I)
 
 
 def read_request(text, today, earlier=""):
@@ -448,6 +449,9 @@ def read_request(text, today, earlier=""):
         if adults or request["people"] <= 2:  # "me and my wife + 2 kids": the 2 counted are the adults
             request["people"] = (int(adults[1]) if adults and adults[1].isdigit() else NUMBERS[adults[1].lower()] if adults
                                  else request["people"]) + count
+    each = re.search(r"([\d,.]+)\s*k?\s*(?:[a-z]{3}\s*)?(?:each|per (?:person|head)|pp|a head|apiece)\b", said, re.I)
+    if each and request["budget"] and request["people"] and request["budget"] == number(each[1].replace(",", "")):
+        request["budget"] *= request["people"]  # "€400 each" for 5 people is EUR 2,000; a model that already multiplied is left alone
     if rules["covers"]:
         request["covers"] = rules["covers"]  # their own words ("for everything", "total") beat the model's reading
     said = f"{earlier} {text}"

@@ -256,6 +256,16 @@ A.ask_model = quoting(start=date(2027, 3, 29), quotes={"start_date": "over the s
 assert A.read_request("3 days in testville over the spring holidays", TODAY)[0]["start"] == date(2027, 3, 29)
 A.ask_model = quoting(start=date(2026, 12, 16), quotes={"start_date": "3 days"})
 assert A.read_request("3 days in testville", TODAY)[0]["start"] is None  # the trip length is no date
+A.ask_model = quoting(start=date(2026, 12, 26), quotes={"start_date": "the weekend after next"})
+assert A.read_request("3 days in testville the weekend after next", TODAY)[0]["start"] == date(2026, 12, 26)
+A.ask_model = quoting(start=date(2026, 12, 19), quotes={"start_date": "a weekend"})
+assert A.read_request("a weekend in testville", TODAY)[0]["start"] is None
+A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 5, "budget": 400.0,
+                                    "quotes": {"people": "me and 4 mates"}}, "fake model")
+assert A.read_request("me and 4 mates, 3 days in testville, around €400 each", TODAY)[0]["budget"] == 2000
+A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 5, "budget": 2000.0,
+                                    "quotes": {"people": "me and 4 mates"}}, "fake model")
+assert A.read_request("me and 4 mates, 3 days in testville, around €400 each", TODAY)[0]["budget"] == 2000  # not twice
 A.ask_model = saved_ask
 assert A.ask_model("x", TODAY)[1] == "Groq: TimeoutError; ASI:One: TimeoutError"
 A.time.monotonic, A.MODEL_SECONDS = real_clock, 6
