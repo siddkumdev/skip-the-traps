@@ -78,7 +78,8 @@ SAYS_WHEN = re.compile(r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|m
                        r"next (?:week|month|weekend)|this (?:week|month|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b|"
                        r"\b(?:christmas|new year|easter|diwali)\b", re.I)
 SAYS_WHO = re.compile(r"\b(?:\d+|one|two|three|four|five|six)\s+(?:of us|people|persons|adults?|friends|travell?ers|pax)\b|"
-                      r"\b(?:solo|alone|myself|couple|family|wife|husband|partner|gf|bf|girlfriend|boyfriend|friends|kids|children)\b", re.I)
+                      r"\b(?:solo|alone|myself|couple|family|wife|husband|partner|gf|bf|girlfriend|boyfriend|friends|kids|children|"
+                      r"parents|mum|mom|dad|mother|father|sister|brother|grand\w+|son|daughter)\b", re.I)
 TRIP_WORDS = re.compile(r"\b(?:trip|travel\w*|visit\w*|holiday|vacation|itinerary|days?|nights?|weeks?|weekend|going|go to|"
                         r"fly\w*|tour\w*|explore|stay|plan)\b", re.I)
 NOT_A_PLACE = re.compile(r"(?:hate|avoid|no|not|without|love|like|want|prefer|budget|cheap|quiet|i\b|we\b|\d)", re.I)

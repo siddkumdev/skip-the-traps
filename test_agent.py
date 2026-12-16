@@ -241,6 +241,8 @@ A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Te
 assert A.read_request("me n my wife + 2 kids, 2 days in testville", TODAY)[0]["people"] == 4
 assert A.read_request("2 adults and 1 kid, 2 days in testville", TODAY)[0]["people"] == 3
 assert A.read_request("family of 4 with 2 kids, 2 days in testville", TODAY)[0]["people"] == 2  # the model's own count stays
+A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 3}, "fake model")
+assert A.read_request("3 days in testville with my parents", TODAY)[0]["people"] == 3  # family words count as saying who
 A.ask_model = saved_ask
 assert A.ask_model("x", TODAY)[1] == "Groq: TimeoutError; ASI:One: TimeoutError"
 A.time.monotonic, A.MODEL_SECONDS = real_clock, 6
