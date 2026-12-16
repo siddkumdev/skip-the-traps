@@ -237,10 +237,9 @@ assert kept["start"] == date(2026, 12, 16) and kept["people"] == 1, kept
 assert "“testvile” means Testville" in answer("2 days in testvile, I want to rock climb").messages[0]
 A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "start": date(TODAY.year, 4, 1)}, "fake model")
 assert A.read_request("4 days in testville in early April", TODAY)[0]["start"] == date(TODAY.year + 1, 4, 1)  # never a past date
-A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 2, "kids": True}, "fake model")
-assert A.read_request("me n my wife + 2 kids, 2 days in testville", TODAY)[0]["people"] == 4
-assert A.read_request("2 adults and 1 kid, 2 days in testville", TODAY)[0]["people"] == 3
-assert A.read_request("family of 4 with 2 kids, 2 days in testville", TODAY)[0]["people"] == 2  # the model's own count stays
+A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 4, "kids": True}, "fake model")
+assert A.read_request("me n my wife + 2 kids, 2 days in testville", TODAY)[0]["people"] == 4  # the AI counts the group
+assert A.read_request("family of 4 with 2 kids, 2 days in testville", TODAY)[0]["people"] == 4  # never counted twice
 A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 3}, "fake model")
 assert A.read_request("3 days in testville with my parents", TODAY)[0]["people"] == 3  # family words count as saying who
 def quoting(people=None, start=None, quotes=None):
@@ -266,6 +265,16 @@ assert A.read_request("me and 4 mates, 3 days in testville, around €400 each",
 A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "people": 5, "budget": 2000.0,
                                     "quotes": {"people": "me and 4 mates"}}, "fake model")
 assert A.read_request("me and 4 mates, 3 days in testville, around €400 each", TODAY)[0]["budget"] == 2000  # not twice
+form = A.tidy({"quiet": True, "budget_level": "posh", "pace": "relaxed", "limited_walking": True,
+               "search_terms": ["natural history", 5, ""], "new_trip": "yes"})
+assert form["quiet"] is True and form["budget_level"] is None and form["pace"] == "relaxed" and form["limited_walking"]
+assert form["search_terms"] == ["natural history", "5"] and form["new_trip"] is None
+A.ask_model = lambda text, today: ({**A.read_by_rules(text.split("Latest message: ")[-1], today), "place": "Testville",
+                                    "new_trip": True}, "fake model")  # like the real one: a new trip reads only the latest
+fresh, _ = A.read_request("3 days in testville", TODAY, earlier="2 days in bigcity with 2 kids, $500")
+assert not fresh["kids"] and fresh["budget"] is None  # a new trip inherits nothing from the last one
+A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "new_trip": False}, "fake model")
+assert A.read_request("with kids", TODAY, earlier="2 days in testville, $500")[0]["budget"] == 500  # a change keeps the rest
 A.ask_model = saved_ask
 assert A.ask_model("x", TODAY)[1] == "Groq: TimeoutError; ASI:One: TimeoutError"
 A.time.monotonic, A.MODEL_SECONDS = real_clock, 6
@@ -282,7 +291,7 @@ os.environ.pop("GROQ_API_KEY")
 
 assert A.read_action("3 days in Rome with my parents from 2 May, gelato") is None  # a new trip, not a change
 assert A.read_action("4 days in Paris with kids") is None
-assert A.read_action("from 2 May, 3 people")["action"] == "details" and A.read_action("with kids")["action"] == "kids"
+assert A.read_action("from 2 May, 3 people")["action"] == "details" and A.read_action("with kids")["action"] == "details"
 # The AI picks the stops from the guide's list; every pick is checked, and the rules fill what fails.
 assert A.tidy({"cities": [{"name": "Kyoto", "days": 3}, {"name": 5}, "Osaka"]})["cities"] == [("Kyoto", 3)]
 assert [c[0] for c in A.choose_cities(COUNTRY, 3, "", ["Nowhere", "Testville"])] == ["Testville"]  # Bigcity is too thin
@@ -320,6 +329,12 @@ A.call_models = picker({"morning": "River Walk"})
 late = A.answer(FULL, "", TODAY, None, A.time.monotonic() - 20)
 assert len(prompts) == calls and "no time left" in late.note  # no AI call when the time limit is near
 A.call_models = saved_call
+town = A.listings(CITY, "Testville")
+mill, nonna = (next(p for p in town if p["name"] == n) for n in ("Old Mill", "Nonna"))
+light = A.plan_days(town, 1, [], ai=[{"Morning": mill, "Lunch": nonna, "Afternoon": None, "Evening": None}], relaxed=True)
+assert [p["name"] for _, p in light[0]] == ["Old Mill", "Nonna"], light  # a relaxed day keeps the AI's empty slots
+full = A.plan_days(town, 1, [], ai=[{"Morning": mill, "Lunch": nonna, "Afternoon": None, "Evening": None}])
+assert len(full[0]) == 4  # otherwise empty slots are filled
 
 # The chat side: acknowledge first, remember a question, then send the plan as several messages.
 logged, storage = [], {}

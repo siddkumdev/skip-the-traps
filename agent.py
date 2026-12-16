@@ -204,15 +204,23 @@ READ_PROMPT = """You read a traveller's request for a trip plan. Today is {today
 Reply with one JSON object and nothing else, with exactly these keys:
 place: the city or country they will visit, as a string; if it is misspelt, the real place whose spelling is closest; if they name several cities, the country they are in (and list those cities under cities)
 days: number of days, as an integer
-people: how many people travel, as an integer
+people: how many people travel in total, as an integer, counting the traveller and any children (a honeymoon is 2)
 kids: true if children come along
-budget: the budget amount, as a number
+budget: the budget for the whole group, as a number; if it is given per person ("each", "pp"), multiply it by people
 currency: ISO code such as USD, EUR, INR
 budget_covers: "whole trip" (stay, food, transport, tickets), "daily spending" (no stay), or "including flights"
 start_date: the arrival date as YYYY-MM-DD; choose the next such date after today if no year is given
 likes: short words for what they like, such as "food" or "art"
 avoid: short words for what they want to avoid, such as "crowds"
 must_see: names of places they want to visit for sure
+quiet: true if they want to avoid crowds or want calm places, else false
+budget_level: "low", "mid" or "high" when they describe their budget in words (cheap, backpacking, luxury), else null
+pace: "relaxed", "normal" or "packed" when they say how full the days should be, else null
+limited_walking: true if someone in the group cannot walk much (older parents, small children, an injury)
+search_terms: up to 8 words a travel guide would use for places they would enjoy, for example
+  "they love dinosaurs" gives ["natural history", "paleontology", "fossils", "science museum"]
+new_trip: only when there is an earlier message: true if the latest message asks for a different trip
+  (another place), and then read only the latest message; false if it changes the earlier trip
 cities: only when place is a country or region, your choice of where to stay, in travel order without doubling back,
   as [{{"name": "Kyoto", "days": 3}}] with days adding up to the trip; follow what they want to see or skip
   (for "the capital", name it); [] when place is one city
@@ -368,6 +376,12 @@ def tidy(data):
             "must_see": words(data.get("must_see")),
             "quotes": {k: str(v)[:80] for k, v in (data.get("quotes") or {}).items() if k in ("people", "start_date") and v}
             if isinstance(data.get("quotes"), dict) else {},
+            "quiet": data.get("quiet") if isinstance(data.get("quiet"), bool) else None,
+            "budget_level": data.get("budget_level") if data.get("budget_level") in ("low", "mid", "high") else None,
+            "pace": data.get("pace") if data.get("pace") in ("relaxed", "normal", "packed") else None,
+            "limited_walking": data.get("limited_walking") is True,
+            "search_terms": words(data.get("search_terms")),
+            "new_trip": data.get("new_trip") if isinstance(data.get("new_trip"), bool) else None,
             "cities": [(c.get("name").strip()[:60], count(c.get("days"), 1, 60)) for c in data.get("cities") or []
                        if isinstance(c, dict) and isinstance(c.get("name"), str) and c["name"].strip()][:5]
             if isinstance(data.get("cities"), list) else []}
@@ -375,7 +389,7 @@ def tidy(data):
 
 def ask_model(text, today):
     """(request, label) from the first model that answers, else (None, what went wrong)."""
-    data, how = call_models(READ_PROMPT.format(today=today.isoformat()), text, 300, MODEL_SECONDS)
+    data, how = call_models(READ_PROMPT.format(today=today.isoformat()), text, 700, MODEL_SECONDS)  # cities, quotes and search terms make long answers
     return (tidy(data), how) if data else (None, how)
 
 
@@ -401,12 +415,14 @@ def call_models(system, user, max_tokens, budget, models=MODELS):
         started = time.monotonic()
         try:
             with urllib.request.urlopen(request, timeout=seconds) as response:
+                left = (getattr(response, "headers", None) or {}).get("x-ratelimit-remaining-requests")
                 reply = json.load(response)["choices"][0]["message"]["content"]
             reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.S)
             data = json.loads(re.search(r"\{.*\}", reply, re.S)[0])
             if not isinstance(data, dict):
                 raise ValueError("not a JSON object")
-            return data, f"{label} {model}, {time.monotonic() - started:.1f} s" + (f" (after {'; '.join(problems)})" if problems else "")
+            return data, f"{label} {model}, {time.monotonic() - started:.1f} s" + (f", {left} left today" if left else "") + \
+                (f" (after {'; '.join(problems)})" if problems else "")
         except Exception as error:
             problems.append(f"{label}: {getattr(error, 'code', type(error).__name__)}")
     return None, "; ".join(problems)
@@ -438,23 +454,16 @@ def read_request(text, today, earlier=""):
     request, how = ask_model(f"Earlier message: {earlier}\nLatest message: {text}" if earlier else text, today)
     if not request:
         return rules, f"read by simple patterns ({how})"
+    if earlier and request.get("new_trip"):  # a different trip: nothing from the earlier message carries over
+        rules, earlier = read_by_rules(text, today), ""
     for key, value in rules.items():
         if request.get(key) in (None, []) and key not in ("place", "kids"):
             request[key] = value
     request["kids"] = request["kids"] or rules["kids"]  # "with 2 kids" counts even if the model missed it
-    kids = re.search(r"\b(\d+|" + "|".join(NUMBERS) + r")\s*(?:kids?|child(?:ren)?|little ones)\b", said := f"{earlier} {text}", re.I)
-    if kids and request["people"] and not re.search(r"\bfamily of\b|\b\d+ of us\b|\b\d+ people\b", said, re.I):
-        count = int(kids[1]) if kids[1].isdigit() else NUMBERS[kids[1].lower()]
-        adults = re.search(r"\b(\d+|" + "|".join(NUMBERS) + r")\s*adults?\b", said, re.I)
-        if adults or request["people"] <= 2:  # "me and my wife + 2 kids": the 2 counted are the adults
-            request["people"] = (int(adults[1]) if adults and adults[1].isdigit() else NUMBERS[adults[1].lower()] if adults
-                                 else request["people"]) + count
+    said = f"{earlier} {text}"
     each = re.search(r"([\d,.]+)\s*k?\s*(?:[a-z]{3}\s*)?(?:each|per (?:person|head)|pp|a head|apiece)\b", said, re.I)
     if each and request["budget"] and request["people"] and request["budget"] == number(each[1].replace(",", "")):
-        request["budget"] *= request["people"]  # "€400 each" for 5 people is EUR 2,000; a model that already multiplied is left alone
-    if rules["covers"]:
-        request["covers"] = rules["covers"]  # their own words ("for everything", "total") beat the model's reading
-    said = f"{earlier} {text}"
+        request["budget"] *= request["people"]  # backup: "€400 each" for 5 people is EUR 2,000 if the model forgot
     if request["start"] and request["start"] < today:  # "early April" in December means next April
         try:
             request["start"] = request["start"].replace(year=today.year + (request["start"].replace(year=today.year) < today))
@@ -694,14 +703,14 @@ def allowed(places, avoid=(), must=(), tiers=TIERS):
             or not p["tier"] and ("Splurge" in tiers or not re.search(r"michelin", p["text"], re.I))]
 
 
-def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, start=None, ai=()):
+def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, start=None, ai=(), relaxed=False, reach=6):
     """Each day: the AI's picks (`ai`: one {slot: place} per day) where they pass the checks, else
     start at the best sight left (or a must-see), then take good places near it."""
     must_names = {p["name"] for p in must}
     places = allowed(places, avoid, must, tiers)
     ok = {p["name"] for p in places} | must_names
     ranked = sorted(places, key=lambda p: -score(p, likes, quiet))
-    ai_sights = {p["name"] for d in ai for slot, p in d.items() if slot in ("Morning", "Afternoon")}
+    ai_sights = {p["name"] for d in ai for slot, p in d.items() if p and slot in ("Morning", "Afternoon")}
     waiting = [p for p in must if p["name"] not in ai_sights]  # must-sees the AI already placed keep its day
     used, plan = {p["name"] for p in waiting}, []
 
@@ -712,7 +721,7 @@ def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, 
         if p["kind"] in kinds and p["name"] in ok \
                 and not (weekday is not None and closed_on(p["hours"], weekday)) and not opens_too_late(p, slot, weekday) \
                 and not (quiet and p["name"] not in must_names and CROWDED.search(p["text"]) and not LOCAL.search(p["text"])) \
-                and not (daytime and NIGHT_ONLY.search(p["text"])) and not (anchor and distance_km(p, anchor) >= 6):
+                and not (daytime and NIGHT_ONLY.search(p["text"])) and not (anchor and distance_km(p, anchor) >= reach):
             used.add(p["name"])
             return p
         if p["name"] in must_names:  # a must-see the AI put on a day it is closed: the next free morning takes it
@@ -750,10 +759,12 @@ def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, 
             chosen("Morning", ("see", "do"), daytime=True) or take(("see", "do"), daytime=True, slot="Morning", hub=True)
         if not morning:
             break
-        afternoon = (waiting.pop(0) if waiting and distance_km(waiting[0], morning) < 6 else None) or \
-            chosen("Afternoon", ("see", "do"), morning, daytime=True) or take(("see", "do"), morning, daytime=True)
+        lighter = lambda slot: relaxed and slot in pick and pick[slot] is None  # the AI left it empty for a slower day
+        afternoon = (waiting.pop(0) if waiting and distance_km(waiting[0], morning) < 6 else None) or (None if lighter("Afternoon") else
+            chosen("Afternoon", ("see", "do"), morning, daytime=True) or take(("see", "do"), morning, daytime=True))
         lunch = chosen("Lunch", ("eat",), morning) or take(("eat",), morning, slot="Lunch")
-        evening = chosen("Evening", ("drink", "eat"), afternoon or morning) or take(("drink", "eat"), afternoon or morning, slot="Evening")
+        evening = None if lighter("Evening") else \
+            chosen("Evening", ("drink", "eat"), afternoon or morning) or take(("drink", "eat"), afternoon or morning, slot="Evening")
         stops = [("Morning", morning), ("Lunch", lunch), ("Afternoon", afternoon), ("Evening", evening)]
         plan.append([(when, p) for when, p in stops if p])
     return plan
@@ -763,7 +774,8 @@ PICK_PROMPT = """You choose the stops of a trip plan from a travel guide's list 
 Read the traveller's message closely and follow all of it: what they love, what they want to avoid or skip,
 who is coming (kids, friends, a couple), their budget, and how relaxed they want it.
 Each day has four slots: morning and afternoon take a "see" or "do" place, lunch takes an "eat" place,
-evening takes an "eat" or "drink" place. Keep each day's stops close together, in the same or a neighbouring area.
+evening takes an "eat" or "drink" place. Keep each day's stops close together, in the same or a neighbouring area,
+and closer still if someone cannot walk much. For a relaxed trip you may set afternoon or evening to null.
 Use every place at most once, and on each day only places in that day's city. Put every must-see in.
 Unless they ask for famous sights, prefer places the guide says locals love over very famous, crowded ones.
 Reply with one JSON object and nothing else, with an entry for every day and only ids from the list:
@@ -810,6 +822,8 @@ def pick_stops(said, cities, shares, must, likes, quiet, budget):
             if place and id(place) not in seen and place["city"] == day_city[n - 1]:
                 picks[n - 1][slot] = place
                 seen.add(id(place))
+            elif slot.lower() in entry and entry[slot.lower()] is None:
+                picks[n - 1][slot] = None  # left empty on purpose
     return (picks, how) if seen else ([], how if not data else f"{how}, but no usable picks")
 
 
@@ -987,6 +1001,8 @@ def answer(text, earlier="", today=None, extra=None, started=None):
     started = started or time.monotonic()
     today = today or datetime.now(timezone.utc).date()
     request, note = read_request(text, today, earlier)
+    if earlier and request.get("new_trip"):
+        earlier = ""
     for key, value in (extra or {}).items():
         if key != "cheaper" and value not in (None, [], False):
             request[key] = value
@@ -1039,7 +1055,8 @@ def answer(text, earlier="", today=None, extra=None, started=None):
         request["covers"], _ = "whole trip", assumed.append("the budget covers the whole trip, flights not included")
     if request["budget"] and not request["currency"]:
         request["currency"], _ = "USD", assumed.append("the budget is in US dollars")
-    low = not request["budget"] and LOW_BUDGET.search(f"{text} {earlier}")
+    level = request.get("budget_level")
+    low = not request["budget"] and (level == "low" or level is None and LOW_BUDGET.search(f"{text} {earlier}"))
     if not request["budget"]:
         assumed.append("a low budget, so cheaper places" if low else "no budget, so a mix of price ranges")
     if not request["start"]:
@@ -1048,9 +1065,12 @@ def answer(text, earlier="", today=None, extra=None, started=None):
     asked_cheaper = int((extra or {}).get("cheaper") or 0)
     cheaper = min(asked_cheaper + (1 if low else 0), 2)
 
-    likes = request["likes"] or [w for w in re.findall(r"[a-z]{3,}", text.lower())
-                                 if w not in FILLER and w not in title.lower()]
-    quiet = bool(re.search(r"crowd|quiet|calm|peace", " ".join(request["avoid"] + request["likes"]) + text, re.I))
+    likes = (request["likes"] or [w for w in re.findall(r"[a-z]{3,}", text.lower())
+                                  if w not in FILLER and w not in title.lower()]) + request.get("search_terms", [])
+    quiet = request["quiet"] if request.get("quiet") is not None else \
+        bool(re.search(r"crowd|quiet|calm|peace", " ".join(request["avoid"] + request["likes"]) + text, re.I))
+    relaxed = request.get("pace") == "relaxed" or request.get("limited_walking")
+    reach = 3 if request.get("limited_walking") else 10 if request.get("pace") == "packed" else 6  # km from the day's first stop
     cap, tiers, money_line = money_plan({**request, "days": days})
     if cheaper:
         tiers = tiers[:max(1, len(tiers) - cheaper)]
@@ -1104,7 +1124,7 @@ def answer(text, earlier="", today=None, extra=None, started=None):
         city_must = [p for p in must if p["city"] == name]
         plan = plan_days([p for p in places if p["kind"] != "sleep"], share, likes, request["avoid"],
                          city_must, tiers, quiet, request["start"] + timedelta(days=day) if request["start"] else None,
-                         picks[offset:offset + share])
+                         picks[offset:offset + share], relaxed, reach)
         offset += share
         if not plan:
             continue
@@ -1430,9 +1450,7 @@ def read_action(text):
         return {"action": "late", **numbers}
     if word == "cheaper":
         return {"action": "cheaper"}
-    if "kids" in word:
-        return {"action": "kids"}
-    return {"action": "details", "text": text}
+    return {"action": "details", "text": text}  # typed words ("with kids", "from 2 May"): the AI reads them with the last plan
 
 
 # ---------- chat ----------
