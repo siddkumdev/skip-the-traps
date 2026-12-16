@@ -625,7 +625,9 @@ def choose_cities(wikitext, days, said="", prefer=(), avoid=()):
     if start:
         others.sort(key=lambda p: distance_km(start, spot(p[1])))
     if ours:  # the AI's cities, topped up with the nearest ones the guide covers when some have no guide
-        return (ours + others)[:min(len(prefer), 4)]
+        ours += [p for p in named if p not in ours and enough(p)]  # the traveller named it, so it stays
+        ours = [c for c in ours if not any(c[0].startswith(o[0] + "/") for o in ours)]  # "Lisbon/Belém" is part of Lisbon
+        return (ours + others)[:max(min(len(prefer), 4), min(len(ours), 4))]
     extra = 0 if days < 4 else 1 if days < 7 else 2
     return ([first] + named[1:] + others)[:max(1 + extra, min(len(named), 3))]
 
@@ -1233,8 +1235,9 @@ def day_message(number, day_date, city, rows, area, home, travel=None):
         out.append(f"**Travel:** {travel['f']} to {travel['t']}, about {travel['km']:,} km. {travel['how']}, about "
                    f"{hours_text(travel['m'])} door to door." + (f" The guide: “{travel['q']}”" if travel["q"] else "")
                    + f" [Compare trains, buses and flights]({travel['url']})")
+    previous_leave = None
     for arrive, leave, when, place, way in rows:
-        if when == "Evening":
+        if when == "Evening" and previous_leave is not None:  # a late arrival can leave only dinner
             free = arrive - way[2] - SLACK - previous_leave if way else arrive - previous_leave
             out.append(f"**{clock(previous_leave)} · Free time**, about {round(free / 30) / 2:g} h. "
                        "Rest, wander, or catch up if you are running late.")
@@ -1408,7 +1411,8 @@ def answer(text, earlier="", today=None, extra=None, started=None):
         area, middle, example = stay_area(stops, [p for p in places if p["kind"] == "sleep"], tiers)
         home = {**middle, "name": area}
         homes.append((name, area, example))
-        travel = leg(built[-1]["c"], built[-1]["home"], name, home, guide_text) if built else None
+        travel = leg(built[-1]["c"], built[-1]["home"], name, home, guide_text) \
+            if built and name.split("/")[0] != built[-1]["c"].split("/")[0] and distance_km(built[-1]["home"], home) > 25 else None
         for i, stops in enumerate(plan):
             day_date = request["start"] + timedelta(days=day) if request["start"] else None
             day += 1
@@ -1418,7 +1422,9 @@ def answer(text, earlier="", today=None, extra=None, started=None):
         swaps += trap_swaps(places)
 
     who = f"{request['people']} {'person' if request['people'] == 1 else 'people'}" + (" with kids" if request["kids"] else "")
-    unmet = [w for w in missing if plain(w) not in {plain(x) for x in lost} and not met(w, in_plan, wish_words.get(w, ()))]
+    places_named = {plain(x) for x in lost} | {plain(c[0].split("/")[0]) for c in cities} | {plain(n) for n, _ in request.get("cities") or []}
+    unmet = [w for w in missing if re.search(r"[^\W\d_]{3}", w) and plain(w) not in places_named
+             and not met(w, in_plan, wish_words.get(w, ()))]
     ideas = wish_ideas(unmet, wish_words, cities, started)
     lost += [w for w in unmet if w not in ideas]
     place_ideas(ideas, built)
