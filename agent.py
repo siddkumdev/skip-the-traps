@@ -216,6 +216,8 @@ must_see: names of places they want to visit for sure
 cities: only when place is a country or region, your choice of where to stay, in travel order without doubling back,
   as [{{"name": "Kyoto", "days": 3}}] with days adding up to the trip; follow what they want to see or skip
   (for "the capital", name it); [] when place is one city
+quotes: {{"people": the exact words of the message that say who travels, "start_date": the exact words that give the date}},
+  copied letter for letter, or null when the message does not say it
 Use null (or [] for lists) for anything the traveller did not say. Never guess a number or a date (cities excepted).
 If there are several messages, combine them; when they disagree, the latest one wins."""
 MODELS = (  # (label, address, key setting, model setting, default model, seconds to wait)
@@ -364,6 +366,8 @@ def tidy(data):
             "covers": data.get("budget_covers") if data.get("budget_covers") in COVERS else None,
             "start": start, "likes": words(data.get("likes")), "avoid": words(data.get("avoid")),
             "must_see": words(data.get("must_see")),
+            "quotes": {k: str(v)[:80] for k, v in (data.get("quotes") or {}).items() if k in ("people", "start_date") and v}
+            if isinstance(data.get("quotes"), dict) else {},
             "cities": [(c.get("name").strip()[:60], count(c.get("days"), 1, 60)) for c in data.get("cities") or []
                        if isinstance(c, dict) and isinstance(c.get("name"), str) and c["name"].strip()][:5]
             if isinstance(data.get("cities"), list) else []}
@@ -408,6 +412,17 @@ def call_models(system, user, max_tokens, budget, models=MODELS):
     return None, "; ".join(problems)
 
 
+def backed(request, field, said):
+    """The model's value counts when it quotes words that really are in the message. A date quote must not be
+    the trip length or the money ("5 days", "$900"), which a model can copy to dress up a made-up date."""
+    flat = lambda t: " ".join(re.findall(r"\w+", t.lower()))
+    quote = flat(request.get("quotes", {}).get(field) or "")
+    if not quote or f" {quote} " not in f" {flat(said)} ":
+        return False
+    return field != "start_date" or bool(SAYS_WHEN.search(quote)) or not re.search(
+        r"\b(?:days?|nights?|weeks?|weekend|budget|usd|eur|dollars?|euros?)\b|[$€£₹]", request["quotes"][field], re.I)
+
+
 def read_request(text, today, earlier=""):
     """The model's reading, with gaps filled by simple patterns. Returns (request, how it was read).
 
@@ -441,9 +456,9 @@ def read_request(text, today, earlier=""):
             request["start"] = request["start"].replace(year=today.year + (request["start"].replace(year=today.year) < today))
         except ValueError:  # 29 Feb
             request["start"] = None
-    if request["start"] and not rules["start"] and not SAYS_WHEN.search(said):
+    if request["start"] and not rules["start"] and not backed(request, "start_date", said) and not SAYS_WHEN.search(said):
         request["start"] = None  # the model made up a date: say "no dates yet" instead
-    if request["people"] and not rules["people"] and not SAYS_WHO.search(said):
+    if request["people"] and not rules["people"] and not backed(request, "people", said) and not SAYS_WHO.search(said):
         request["people"] = None  # the model guessed the group: say "I assumed 2 people" instead
     return request, f"read by {how}"
 
