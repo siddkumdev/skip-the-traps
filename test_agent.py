@@ -59,8 +59,8 @@ def offline(host, **params):
 A.SEPARATE_MESSAGES = True  # check the parts one by one; the chat test below checks one message
 
 
-def answer(message, earlier=""):
-    return A.answer(message, earlier, TODAY)
+def answer(message, earlier="", extra=None):
+    return A.answer(message, earlier, TODAY, extra)
 
 
 def text(reply):
@@ -273,6 +273,23 @@ A.ask_model = lambda text, today: ({**A.read_by_rules(text.split("Latest message
                                     "new_trip": True}, "fake model")  # like the real one: a new trip reads only the latest
 fresh, _ = A.read_request("3 days in testville", TODAY, earlier="2 days in bigcity with 2 kids, $500")
 assert not fresh["kids"] and fresh["budget"] is None  # a new trip inherits nothing from the last one
+# Arrival and departure times need travel words behind them; remembered preferences fill only what is left out.
+A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "arrive": 960, "leave": 1080}, "fake model")
+assert A.read_request("2 days in testville, we land at 4pm", TODAY)[0]["arrive"] == 960
+assert A.read_request("2 days in testville at 4pm", TODAY)[0]["leave"] is None
+A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "diet": [], "pace": "packed"}, "fake model")
+remembered = answer("2 days in testville", extra={"prefs": {"diet": ["vegetarian"], "pace": "relaxed"}})
+assert "from your last trip: vegetarian food" in remembered.messages[0] and "relaxed" not in remembered.messages[0]
+assert remembered.request["prefs"]["diet"] == ["vegetarian"]
+# A reply in another language keeps every link, else stays in English.
+saved_call = A.call_models
+A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "language": "es"}, "fake model")
+A.call_models = lambda system, user, *rest, **kw: ({"text": json.loads(user)["text"].replace("minus the traps", "sin trampas")}, "fake") \
+    if system.startswith("Translate") else saved_call(system, user, *rest, **kw)
+assert "sin trampas" in answer("2 dias en testville").messages[0]
+A.call_models = lambda system, user, *rest, **kw: ({"text": "Hola"}, "fake") if system.startswith("Translate") else saved_call(system, user, *rest, **kw)
+assert "Hola" not in answer("2 dias en testville").messages[0]  # a link was lost, so English stays
+A.call_models = saved_call
 A.ask_model = lambda text, today: ({**A.read_by_rules(text, today), "place": "Testville", "new_trip": False}, "fake model")
 assert A.read_request("with kids", TODAY, earlier="2 days in testville, $500")[0]["budget"] == 500  # a change keeps the rest
 A.ask_model = quoting(start=date(2027, 6, 1), quotes={"start_date": "3 days in the first week of June"})
@@ -382,16 +399,43 @@ assert [p["name"] for _, p in light[0]] == ["Old Mill", "Nonna"], light  # a rel
 full = A.plan_days(town, 1, [], ai=[{"Morning": mill, "Lunch": nonna, "Afternoon": None, "Evening": None}])
 assert len(full[0]) == 4  # otherwise empty slots are filled
 
+# Travel between cities, arrival and departure, and wishes put on the plan.
+far_city = {"lat": 43.25, "lon": 76.95}
+trip_leg = A.leg("Astana", {"lat": 51.13, "lon": 71.43}, "Almaty", far_city,
+                 "==Get in==\nTrains from Astana take about 13 hours. Flights are frequent.\n==See==\n")
+assert trip_leg["km"] > 900 and trip_leg["how"].startswith("Fly") and "Astana" in trip_leg["q"] and "rome2rio.com/map/Astana/Almaty" in trip_leg["url"]
+assert A.leg("A", {"lat": 0, "lon": 0}, "B", {"lat": 0, "lon": 1}, "")["how"] == "Train or bus"
+day_stops = [("Morning", 1), ("Lunch", 2), ("Afternoon", 3), ("Evening", 4)]
+assert [w for w, _ in A.fit(day_stops, start=15 * 60)] == ["Afternoon", "Evening"]
+assert [w for w, _ in A.fit(day_stops, end=15 * 60)] == ["Morning", "Lunch"] and A.fit(day_stops, start=23 * 60) == [("Evening", 4)]
+assert A.minutes_of("16:30") == 990 and A.minutes_of("25:00") is None and A.tidy({"arrive_time": "09:15"})["arrive"] == 555
+surf = {**next(p for p in town if p["name"] == "Old Mill"), "name": "Wave School", "kind": "do"}
+days_built = [{"n": 1, "home": town[0], "stops": [("Morning", town[0]), ("Afternoon", town[1])]}]
+wish_list = {"surf": {"w": "surf", "q": "x", "pg": "B", "km": 12, "place": surf}, "far": {"w": "far", "q": "y", "pg": "C", "km": 90, "place": surf}}
+A.place_ideas(wish_list, days_built)
+assert days_built[0]["stops"][1][1]["name"] == "Wave School" and wish_list["surf"]["on"] == 1 and "on" not in wish_list["far"]
+
+assert A.tidy({"diet": ["vegetarian"], "language": "ES"})["diet"] == ["vegetarian"] and A.tidy({"language": "ES"})["language"] == "es"
+
+# Rain: a wet day trades its outdoor sight for an indoor one from a dry day in the same city.
+park = {"name": "City Park", "text": "A big green park.", "lat": 0, "lon": 0}
+museum = {"name": "Old Museum", "text": "Art from five centuries.", "lat": 0, "lon": 0}
+wet_day = {"n": 1, "dt": A.date(2027, 1, 1), "c": "X", "stops": [("Morning", park)]}
+dry_day = {"n": 2, "dt": A.date(2027, 1, 2), "c": "X", "stops": [("Morning", museum)]}
+assert A.rain_swaps([wet_day, dry_day], {"2027-01-01": 80, "2027-01-02": 10}) == [1]
+assert wet_day["stops"][0][1]["name"] == "Old Museum" and dry_day["stops"][0][1]["name"] == "City Park"
+assert A.rain_swaps([dry_day], {}) == [] and A.rain_by_day({"lat": 0, "lon": 0}, None, 3) == {}
+
 # The chat side: acknowledge first, remember a question, then send the plan as several messages.
 logged, storage = [], {}
 
 
-async def chat(text):
+async def chat(text, session=""):
     sent = []
 
     async def send(_, message):
         sent.append(message)
-    ctx = SimpleNamespace(send=send, logger=SimpleNamespace(exception=print, info=logged.append),
+    ctx = SimpleNamespace(send=send, logger=SimpleNamespace(exception=print, info=logged.append), session=session,
                           storage=SimpleNamespace(get=storage.get, set=storage.__setitem__))
     await A.on_message(ctx, "someone", A.ChatMessage(timestamp=datetime.now(timezone.utc), msg_id=uuid4(),
                                                      content=[A.TextContent(type="text", text=text)]))
@@ -432,6 +476,11 @@ assert sent[1].content[1].metadata["card_kind"] == "review" and review["approve_
 sent = asyncio.run(chat('{"action": "late_apply", "day": "1", "at": "0", "minutes": "30"}'))
 assert "New times for Day 1" in sent[1].content[0].text
 assert asyncio.run(chat('{"action": "late_keep"}'))[1].content[0].text == "Kept your plan as it was."
+assert "We are 4 people in total." in storage["trip:someone:"]["text"]  # a button change is kept in words for the next change
+asyncio.run(chat("3 days in Testville", "chat-b"))
+assert storage["trip:someone:chat-b"]["text"] == "3 days in Testville" and "4 people" in storage["trip:someone:"]["text"]  # chats apart
+again = asyncio.run(chat("3 days in  testville", "chat-c"))
+assert "from the 24 h cache" in logged[-2] and "See your full plan" in again[1].content[0].text  # a repeat costs no AI request
 storage.clear()
 assert "expired" in asyncio.run(chat('{"action": "cheaper"}'))[1].content[0].text
 A.get_json = offline

@@ -90,6 +90,7 @@ h2{font-family:var(--serif);font-weight:400;font-size:34px;margin:0 0 12px;line-
 .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .btn{font:inherit;font-size:14px;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:4px;padding:9px 13px;cursor:pointer;text-decoration:none;display:inline-block}
 .btn.main{background:var(--blue);border-color:var(--blue);color:#14110F;font-weight:500}
+.btn.share{margin-top:12px}
 .weather{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin-top:8px}
 .weather>div{border:1px solid var(--line);border-radius:4px;padding:8px 10px;font-size:14px}
 ul.plain{padding-left:18px;margin:6px 0}
@@ -111,6 +112,7 @@ footer{border-top:1px solid var(--line);padding:22px 0 40px;color:var(--mute);fo
 <main id="app"><div class="wrap empty"><h1>Skip the Traps<em>Loading your plan…</em></h1></div></main>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script>
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 "use strict";
 const AGENT = "https://asi1.ai/ai/skipthetraps";
 // Real plans made by the agent from these prompts (15 Dec 2026), so testers without an ASI:One account can see the output.
@@ -184,6 +186,15 @@ async function start() {
   render(h.today);
 }
 
+async function share(event) {
+  // The phone's own share sheet where there is one, else copy the link.
+  const data = { title: document.title, text: `Our trip plan: ${document.title}`, url: location.href };
+  try {
+    if (navigator.share) return await navigator.share(data);
+    await navigator.clipboard.writeText(location.href);
+    event.target.textContent = "Link copied";
+  } catch (e) {}
+}
 function render(forceToday) {
   const t = trip, first = t.days[0];
   const facts = [`${t.d} day${t.d > 1 ? "s" : ""}`, `${t.pp} ${t.pp === 1 ? "person" : "people"}${t.k ? " with kids" : ""}`];
@@ -199,9 +210,11 @@ function render(forceToday) {
       el("div", { class: "facts caps" }, facts.map(f => el("span", {}, f))),
       el("p", { class: "trust" }, "Every stop is quoted from Wikivoyage, written by travellers. Nothing sponsored, nothing invented. Times are estimates with slack built in."),
       t.as && t.as.length ? el("p", { class: "assume" }, "Assumed: " + t.as.join("; ") + ". Change these in the chat.") : null,
+      t.gk && t.gk.length ? el("p", { class: "assume" }, "Good to know: " + t.gk.join("; ") + ".") : null,
+      el("button", { class: "btn share", onclick: share }, "Share this plan"),
       ...(t.wi || []).map(i => el("p", { class: "assume" }, `For ${i.w}: “${i.q}” `,
         el("a", { href: "https://en.wikivoyage.org/wiki/" + encodeURIComponent(i.pg.replace(/ /g, "_")) }, `${i.pg} guide`),
-        i.km ? `, about ${i.km} km away.` : ".")),
+        i.km ? `, about ${i.km} km away.` : ".", i.on ? ` Added to day ${i.on}.` : "")),
       t.nf && t.nf.length ? el("p", { class: "assume" }, "My travel guide lists no place for: " + t.nf.join(", ") + ". They may well exist there; look for a local tour.") : null));
 
   const main = el("div", {}), side = el("aside", { class: "side" }, el("div", { id: "map", role: "region", "aria-label": "Map of the day" }));
@@ -253,6 +266,8 @@ function showDay(n) {
   const body = el("div", { role: "tabpanel" },
     el("div", { class: "dayhead" }, el("h2", {}, `Day ${n}${day.dt ? ", " + fmtDate(day.dt, { weekday: "long", day: "numeric", month: "long" }) : ""}`), el("span", { class: "label caps" }, day.c)),
     ribbon(day));
+  if (day.tr) body.append(el("div", { class: "leg" }, `✈ Travel ${day.tr.f} → ${day.tr.t} · about ${day.tr.km.toLocaleString("en")} km · ${day.tr.how}, about ${hours(day.tr.m)} door to door. `,
+    day.tr.q ? `The guide: “${day.tr.q}” ` : "", el("a", { href: day.tr.url }, "Compare trains, buses and flights")));
   day.s.forEach((s, i) => {
     if (s.w === "Evening" && day.fr) body.append(el("div", { class: "freerow" }, el("span", { class: "caps" }, `${clock(day.fr.at)} · free time, about ${hours(day.fr.m)}`), " Rest, wander, or catch up if you are running late."));
     if (s.mv) body.append(el("div", { class: "leg" }, `↓ ${s.mv[0]} · ${s.mv[1]} km · about ${s.mv[2]} min · `, el("a", { href: dirs(day.s[i - 1], s, s.mv[0]) }, "Directions")));
@@ -362,10 +377,19 @@ function todayCard(force) {
       el("div", {}, el("div", { class: "label caps" }, "Now"), el("div", {}, `${clock(cur.t)} · ${cur.n}`)),
       next ? el("div", {}, el("div", { class: "label caps" }, "Next"), el("div", {}, `${clock(next.t)} · ${next.n}`)) : null,
       el("div", {}, el("div", { class: "label caps" }, "Slack left today"), el("div", { class: "num" }, `about ${slack >= 60 ? hours(slack) : slack + " min"}`))),
-    el("div", { class: "btns" }, el("a", { class: "btn main", href: AGENT }, "Running late? Tell the agent")));
+    el("div", { class: "btns" }, el("a", { class: "btn main", href: AGENT }, "Running late? Tell the agent"),
+      navigator.geolocation ? el("button", { class: "btn", onclick: e => fromHere(e, mins < cur.t ? cur : next || cur) }, "Directions from where I am") : null));
   return box;
 }
 
+function fromHere(event, stop) {
+  // Uses the phone's location once, only when tapped; it goes to Google Maps, nowhere else.
+  event.target.textContent = "Finding you…";
+  navigator.geolocation.getCurrentPosition(
+    p => { location.href = `https://www.google.com/maps/dir/?api=1&origin=${p.coords.latitude},${p.coords.longitude}&destination=${at(stop)}&travelmode=transit`; },
+    () => { event.target.textContent = "Location is off. Allow it, or use the day's Maps button."; },
+    { timeout: 8000, maximumAge: 60000 });
+}
 function staySection() {
   return el("section", {}, el("h2", {}, "Where to stay"), trip.stay.map(s => el("div", {},
     el("p", {}, el("b", {}, s.a === s.c ? s.a : `${s.a}, ${s.c}`), " is closest to most of your stops."),
