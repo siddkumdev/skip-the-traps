@@ -145,6 +145,7 @@ def price_tiers(wikitext):
 def listings(wikitext, city, area=None):
     """Parse {{see|name=...|lat=...}} blocks, which can hold nested links and templates."""
     places, marks = [], price_tiers(wikitext)
+    geo = re.search(r"\{\{geo\|\s*([-\d.]+)\s*\|\s*([-\d.]+)", wikitext)
     for start in re.finditer(r"\{\{\s*(see|do|eat|drink|sleep)\s*(?=\|)", wikitext, re.I):
         depth, fields, piece, i = 1, [], "", start.end()
         while i < len(wikitext) and depth:
@@ -167,7 +168,10 @@ def listings(wikitext, city, area=None):
                  "wikidata": data.get("wikidata", ""), "image": clean(data.get("image", "")), "fame": 0, "edited": data.get("lastedit", "")[:4],
                  "tier": marks[before][1] if before >= 0 else None,
                  "hours": shorten(clean(data.get("hours", "")).strip(" ,;:"), 80),
-                 "price": shorten(clean(data.get("price", "")).strip(" ,;:"), 80)}
+                 "price": shorten(clean(data.get("price", "")).strip(" ,;:"), 80),
+                 "addr": shorten(clean(data.get("address", "")).strip(" ,;:"), 80)}
+        if (place["lat"] is None or place["lon"] is None) and place["kind"] in ("eat", "drink") and place["addr"] and geo:
+            place.update(lat=float(geo[1]), lon=float(geo[2]), approx=True)  # no pin: found by its address, not placed on the map
         if place["name"] and len(place["text"]) > 30 and place["lat"] is not None \
                 and place["lon"] is not None and not CLOSED.search(place["text"]):
             places.append(place)
@@ -517,9 +521,12 @@ def money_plan(request):
 # ---------- choosing places ----------
 
 def distance_km(a, b):
+    rough = a.get("approx") or b.get("approx")  # a place with no map pin sits at its page's centre
+    if rough and (a.get("approx") and b.get("approx") or a["lat"] is None or b["lat"] is None):
+        return 1.5  # shortcut: two unpinned places are taken as a short ride apart; upgrade by geocoding the address
     dy = (a["lat"] - b["lat"]) * 111
     dx = (a["lon"] - b["lon"]) * 111 * math.cos(math.radians(a["lat"]))
-    return math.hypot(dx, dy)
+    return max(1.5, math.hypot(dx, dy)) if rough else math.hypot(dx, dy)
 
 
 def score(place, likes, quiet=False):
@@ -738,7 +745,7 @@ def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, 
         if quiet:  # "no crowds": well-known places only when nothing else is left
             options = [p for p in options if p["fame"] < WELL_KNOWN] or options
         if hub:  # start the day where there is more to do nearby, not at a lone sight out of town
-            options = [p for p in options if sum(q["name"] not in used and q is not p and distance_km(p, q) < 4
+            options = [p for p in options if sum(q["name"] not in used and q is not p and not q.get("approx") and distance_km(p, q) < 4
                                                  for q in ranked) >= 3] or options
         if anchor:  # near the day's first stop; a bit further out beats an empty slot
             options = [p for p in options if distance_km(p, anchor) < 6] or [p for p in options if distance_km(p, anchor) < 12]
@@ -882,8 +889,11 @@ def clock(minutes):
 def directions(a, b, how):
     """A Maps route link. The @centre makes chat link previews show this place, not the previewing server's location."""
     def spot(p):
+        if p.get("approx"):
+            return urllib.parse.quote(f"{p['name']}, {p['addr']}, {p['city']}")
         return f"{p['lat']:.5f},{p['lon']:.5f}" if "lat" in p else urllib.parse.quote(p["name"])
-    centre = f"/@{(a['lat'] + b['lat']) / 2:.5f},{(a['lon'] + b['lon']) / 2:.5f},15z" if "lat" in a and "lat" in b else ""
+    pins = "lat" in a and "lat" in b and not (a.get("approx") or b.get("approx"))
+    centre = f"/@{(a['lat'] + b['lat']) / 2:.5f},{(a['lon'] + b['lon']) / 2:.5f},15z" if pins else ""
     return f"https://www.google.com/maps/dir/{spot(a)}/{spot(b)}{centre}/data=!4m2!4m1!3e{2 if how == 'Walk' else 3}"
 
 
@@ -958,7 +968,8 @@ def not_found(guess):
 
 def stay_area(stops, sleeps, cap_tiers):
     """The area in the middle of all stops, plus the guide's nearest place to stay as an example."""
-    middle = {"lat": sum(p["lat"] for p in stops) / len(stops), "lon": sum(p["lon"] for p in stops) / len(stops)}
+    pinned = [p for p in stops if not p.get("approx")] or stops
+    middle = {"lat": sum(p["lat"] for p in pinned) / len(pinned), "lon": sum(p["lon"] for p in pinned) / len(pinned)}
     area = min(stops, key=lambda p: distance_km(p, middle))["area"]
     options = [p for p in sleeps if p["tier"] in cap_tiers or not p["tier"]] or sleeps
     example = min(options, key=lambda p: distance_km(p, middle), default=None)
@@ -1168,7 +1179,7 @@ def answer(text, earlier="", today=None, extra=None, started=None):
 
     who = f"{request['people']} {'person' if request['people'] == 1 else 'people'}" + (" with kids" if request["kids"] else "")
     lost += [w for w in missing if plain(w) not in {plain(x) for x in lost} and not met(w, in_plan)]
-    lost_line = "Not in the guide, so not in the plan: " + ", ".join(
+    lost_line = "My travel guide lists no place for: " + ", ".join(
         f"[{w}](https://www.google.com/search?q={urllib.parse.quote_plus(f'{w} {title}')})" for w in lost) + "."
     head = [f"## {days} day{'s' if days > 1 else ''} in {title}, minus the traps",
             f"For {who}" + (f" · from {request['start']:%a %d %b}" if request["start"] else "") +
@@ -1190,7 +1201,7 @@ def answer(text, earlier="", today=None, extra=None, started=None):
                     "You choose the place: where you sleep is personal, so I give you the search, not a booking.")
     head.append(f"\n**Money:** {money_line}")
     if lost:
-        head.append(lost_line + " Use a free hour for it.")
+        head.append(lost_line + " They may well exist there: the links search for local tours. Use a free hour for them.")
     head.append("Your days follow, one message each." if SEPARATE_MESSAGES else "Your days follow.")
     if day < days:
         head.append(f"The guide only had enough good places for {day} of your {days} days.")
@@ -1216,7 +1227,7 @@ def answer(text, earlier="", today=None, extra=None, started=None):
         brief = head[:2] + (["I assumed: " + "; ".join(assumed) + ". Tell me if that is wrong."] if assumed else [])
         brief += [line for line in head if line.startswith(("I plan up to", "The guide only had"))]
         brief += [money_line] if asked_cheaper else []
-        brief += [lost_line + " The links search for local tours."] if lost else []
+        brief += [lost_line + " They may well exist there: the links search for local tours."] if lost else []
         brief.append(f"**See your full plan:** [open it]({page}). Times, map, photos and directions, easy to share.")
         messages = ["\n\n".join(brief)]
     saved = {k: request[k] for k in ("people", "kids", "budget", "currency", "covers", "days")}
@@ -1237,7 +1248,8 @@ def trip_day(number, day_date, city, rows, area, home):
         if when == "Evening" and stops:
             free = {"at": stops[-1]["l"], "m": arrive - (way[2] + SLACK if way else 0) - stops[-1]["l"]}
         stops.append({"t": arrive, "l": leave, "w": when, "n": place["name"], "q": reason(place), "b": label(place),
-                      "k": place["kind"], "la": round(place["lat"], 5), "lo": round(place["lon"], 5),
+                      "k": place["kind"], **({"la": None, "lo": None, "ad": f"{place['addr']}, {place['city']}"} if place.get("approx")
+                                             else {"la": round(place["lat"], 5), "lo": round(place["lon"], 5)}),
                       "h": place["hours"], "p": place["price"], "e": place.get("edited", ""),
                       "wd": place.get("wikidata", ""), "im": place.get("image", ""),
                       "mv": [way[0], round(way[1], 1), way[2]] if way else 0, "tp": place.get("tips", [])})
@@ -1294,7 +1306,8 @@ def day_title(d):
 
 
 def day_maps(d):
-    points = [f"{s['la']},{s['lo']}" for s in d["s"]] + [f"{d['home']['la']},{d['home']['lo']}"]
+    points = [urllib.parse.quote(f"{s['n']}, {s['ad']}") if s["la"] is None else f"{s['la']},{s['lo']}" for s in d["s"]] \
+        + [f"{d['home']['la']},{d['home']['lo']}"]
     return "https://www.google.com/maps/dir/" + "/".join(points) + "/"
 
 
@@ -1338,7 +1351,7 @@ def trip_card(trip, page):
     if trip["as"]:
         children.append({"type": "text", "value": "I assumed: " + "; ".join(trip["as"]) + ".", "style": "muted"})
     if trip.get("nf"):
-        children.append({"type": "text", "value": "Not in the guide, so not in the plan: " + ", ".join(trip["nf"]) + ".", "style": "muted"})
+        children.append({"type": "text", "value": "My travel guide lists no place for: " + ", ".join(trip["nf"]) + ". They may well exist there; look for a local tour.", "style": "muted"})
     items = []
     for d in trip["days"]:
         route = " → ".join(x["n"] for x in d["s"] if x["w"] != "Evening")
@@ -1404,7 +1417,7 @@ def shift_day(d, at, minutes):
             dropped = d["s"][cut]["n"]
             kept = d["s"][:cut] + d["s"][cut + 1:]
             nxt = dict(kept[cut])
-            way = move({"lat": kept[cut - 1]["la"], "lon": kept[cut - 1]["lo"]}, {"lat": nxt["la"], "lon": nxt["lo"]})
+            way = move(*({"lat": x["la"], "lon": x["lo"], "approx": x["la"] is None} for x in (kept[cut - 1], nxt)))
             nxt["mv"] = [way[0], round(way[1], 1), way[2]]
             stops = run(kept[:cut] + [nxt] + kept[cut + 1:])
     new = {**d, "s": stops}

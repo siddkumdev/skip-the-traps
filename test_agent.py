@@ -165,7 +165,7 @@ assert A.score(quiet_places[0], [], quiet=True) < A.score(quiet_places[1], [], q
 # Must-sees: kept even when the guide warns, with the warning, a timing tip and a quieter option.
 must = answer(FULL + ", must see the Huge Statue and Atlantis")
 assert "Huge Statue" in must.messages[1] and "The guide warns" in must.messages[1] and "Quieter nearby" in must.messages[1]
-assert "Not in the guide, so not in the plan: [Atlantis](https://www.google.com/search?q=Atlantis+Testville)" in must.messages[0]
+assert "My travel guide lists no place for: [Atlantis](https://www.google.com/search?q=Atlantis+Testville)" in must.messages[0]
 assert "Big Tower" not in must.messages[1].split("Huge Statue")[0]  # the must-see goes first
 
 # Opening days from the guide's hours, and accent-free must-sees.
@@ -352,6 +352,13 @@ kept = A.plan_days(lone, 1, [], ai=[{"Morning": walk, "Afternoon": far}])
 assert "Far Peak" in [p["name"] for _, p in kept[0]], kept  # a far AI pick beats an empty slot
 pin = A.listings("* {{marker | name=Blue Lake | type=do | lat=43.05 | long=76.98 }} is a scenic lake high in the mountains, great for hiking.", "Testville")
 assert pin and pin[0]["kind"] == "do" and pin[0]["text"].startswith("Blue Lake is a scenic lake"), pin
+nopin = A.listings("{{geo|43.25|76.95}}\n* {{eat | name=Tarih | address=Abylai Khan 104 | lat= | long= | content=Kazakh home cooking in a quiet courtyard, loved by locals. }}\n"
+                   "* {{see | name=Lost Museum | address=Main St 1 | lat= | long= | content=A museum with no pin, so it cannot be placed on a map. }}", "Almaty")
+assert [p["name"] for p in nopin] == ["Tarih"] and nopin[0]["approx"], nopin  # unpinned restaurants with an address stay; sights do not
+assert 20 < A.distance_km(nopin[0], pin[0]) < 25 and A.distance_km(nopin[0], {**nopin[0]}) == 1.5  # from the city centre; two unpinned: a short ride
+assert "Tarih%2C%20Abylai%20Khan%20104%2C%20Almaty" in A.directions(pin[0], nopin[0], "Walk")
+row = A.trip_day(1, None, "Almaty", A.schedule([("Morning", pin[0]), ("Lunch", nopin[0])]), "Centre", {"lat": 43.25, "lon": 76.95})
+assert row["s"][1]["la"] is None and row["s"][1]["ad"] == "Abylai Khan 104, Almaty" and "Tarih%2C" in A.day_maps(row), row["s"][1]
 lake = {"name": "Blue Lake", "text": "A scenic lake. Great for hiking and climbing."}
 assert A.met("do mountain climbing", [lake]) is False and A.met("climbing", [lake]) and A.met("learn hiking", [lake])
 assert not A.met("horse riding", [lake]) and not A.met("learn", [lake])  # a wish of only filler words is never met

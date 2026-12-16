@@ -139,7 +139,8 @@ const filePath = (name, w) => `https://en.wikivoyage.org/wiki/Special:FilePath/$
 const fmtDate = (iso, opts) => new Date(iso + "T12:00:00").toLocaleDateString("en-GB", opts || { weekday: "short", day: "numeric", month: "short" });
 const addDays = (iso, n) => { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
 const mode = how => how === "Walk" ? "walking" : "transit";
-const dirs = (a, b, how) => `https://www.google.com/maps/dir/?api=1&origin=${a.la},${a.lo}&destination=${b.la},${b.lo}&travelmode=${mode(how)}`;
+const at = p => p.la == null ? encodeURIComponent(`${p.n}, ${p.ad}`) : `${p.la},${p.lo}`;  // places with no map pin go by address
+const dirs = (a, b, how) => `https://www.google.com/maps/dir/?api=1&origin=${at(a)}&destination=${at(b)}&travelmode=${mode(how)}`;
 
 async function unpack(text) {
   const b64 = text.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((text.length + 3) % 4);
@@ -198,7 +199,7 @@ function render(forceToday) {
       el("div", { class: "facts caps" }, facts.map(f => el("span", {}, f))),
       el("p", { class: "trust" }, "Every stop is quoted from Wikivoyage, written by travellers. Nothing sponsored, nothing invented. Times are estimates with slack built in."),
       t.as && t.as.length ? el("p", { class: "assume" }, "Assumed: " + t.as.join("; ") + ". Change these in the chat.") : null,
-      t.nf && t.nf.length ? el("p", { class: "assume" }, "Not in the guide, so not in the plan: " + t.nf.join(", ") + ". Look for a local tour.") : null));
+      t.nf && t.nf.length ? el("p", { class: "assume" }, "My travel guide lists no place for: " + t.nf.join(", ") + ". They may well exist there; look for a local tour.") : null));
 
   const main = el("div", {}), side = el("aside", { class: "side" }, el("div", { id: "map", role: "region", "aria-label": "Map of the day" }));
   const today = todayCard(forceToday);
@@ -257,7 +258,7 @@ function showDay(n) {
   const last = day.s[day.s.length - 1], home = day.home;
   body.append(el("div", { class: "leg" }, `↓ Back to your stay in ${home.a} · ${home.mv[0].toLowerCase()} · about ${home.mv[2]} min · `, el("a", { href: dirs(last, home, home.mv[0]) }, "Directions")));
   body.append(el("div", { class: "btns" },
-    el("a", { class: "btn main", href: "https://www.google.com/maps/dir/" + day.s.concat([home]).map(p => `${p.la},${p.lo}`).join("/") + "/" }, "Open the day in Google Maps"),
+    el("a", { class: "btn main", href: "https://www.google.com/maps/dir/" + day.s.concat([home]).map(at).join("/") + "/" }, "Open the day in Google Maps"),
     el("a", { class: "btn", href: whatsapp(day) }, "Send this day on WhatsApp"),
     trip.st ? el("button", { class: "btn", onclick: () => calendar(day) }, "Add day to calendar") : null));
   // On phones the map sits under the ribbon; on wide screens it stays fixed beside the plan.
@@ -273,7 +274,7 @@ function showDay(n) {
 function stopCard(s, i, day) {
   const meal = { Lunch: "Lunch", Evening: "Dinner or drinks" }[s.w];
   const tag = s.b ? el("span", { class: "tag caps" + (s.b.includes("famous") ? " fam" : "") }, s.b) : null;
-  const read = [`leave ${clock(s.l)}`, `stay ${hours(s.l - s.t)}`, `${Math.abs(s.la).toFixed(3)}° ${s.la >= 0 ? "N" : "S"} ${Math.abs(s.lo).toFixed(3)}° ${s.lo >= 0 ? "E" : "W"}`];
+  const read = [`leave ${clock(s.l)}`, `stay ${hours(s.l - s.t)}`, s.la == null ? s.ad : `${Math.abs(s.la).toFixed(3)}° ${s.la >= 0 ? "N" : "S"} ${Math.abs(s.lo).toFixed(3)}° ${s.lo >= 0 ? "E" : "W"}`];
   if (s.e) read.push(`guide entry ${s.e}`);
   return el("article", { class: "stop" },
     el("div", {},
@@ -307,6 +308,7 @@ async function fillPic(box) {
   } else tile(box, +la, +lo, n);
 }
 function tile(box, la, lo, n) {
+  if (isNaN(la) || isNaN(lo)) return box.remove();  // no map pin, so no street tile
   const z = 16, x = (lo + 180) / 360 * 2 ** z, r = la * Math.PI / 180, y = (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 2 ** z;
   const img = el("img", { class: "dark", src: `https://tile.openstreetmap.org/${z}/${Math.floor(x)}/${Math.floor(y)}.png`, alt: `Street map around ${n}` });
   box.style.aspectRatio = "1 / 1";  // a square box shows the whole tile, so the dot lands on the right spot
@@ -324,9 +326,10 @@ function buildMap() {
 function drawDay(day) {
   if (!map) return;
   layers.clearLayers();
-  const pts = day.s.map(s => [s.la, s.lo]).concat([[day.home.la, day.home.lo]]);
+  const pinned = day.s.filter(s => s.la != null);  // places found only by address get no pin
+  const pts = pinned.map(s => [s.la, s.lo]).concat([[day.home.la, day.home.lo]]);
   const line = L.polyline(pts, { color: "#6FA8F5", weight: 3, opacity: .9, className: "route" }).addTo(layers);
-  day.s.forEach((s, i) => L.marker([s.la, s.lo], { icon: L.divIcon({ className: "", html: `<div class="pin">${i + 1}</div>`, iconSize: [26, 26] }), title: s.n, alt: s.n }).addTo(layers));
+  day.s.forEach((s, i) => s.la != null && L.marker([s.la, s.lo], { icon: L.divIcon({ className: "", html: `<div class="pin">${i + 1}</div>`, iconSize: [26, 26] }), title: s.n, alt: s.n }).addTo(layers));
   L.marker([day.home.la, day.home.lo], { icon: L.divIcon({ className: "", html: '<div class="pin home">⌂</div>', iconSize: [26, 26] }), title: "Your stay area" }).addTo(layers);
   map.fitBounds(L.latLngBounds(pts).pad(.25));
   const path = line.getElement();
@@ -395,7 +398,7 @@ function calendar(only) {
   for (const d of only ? [only] : trip.days) for (const s of d.s) {
     if (!d.dt) continue;
     ev.push("BEGIN:VEVENT", `UID:${d.dt}-${s.t}-${Math.random().toString(36).slice(2)}@skipthetraps`, `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}Z`,
-      `DTSTART:${stamp(d.dt, s.t)}`, `DTEND:${stamp(d.dt, s.l)}`, `SUMMARY:${esc(s.n)}`, `DESCRIPTION:${esc("“" + s.q + "” (Wikivoyage)")}`, `GEO:${s.la};${s.lo}`, "END:VEVENT");
+      `DTSTART:${stamp(d.dt, s.t)}`, `DTEND:${stamp(d.dt, s.l)}`, `SUMMARY:${esc(s.n)}`, `DESCRIPTION:${esc("“" + s.q + "” (Wikivoyage)")}`, ...(s.la != null ? [`GEO:${s.la};${s.lo}`] : []), "END:VEVENT");
   }
   const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Skip the Traps//EN", ...ev, "END:VCALENDAR"].join("\r\n");
   const a = el("a", { href: URL.createObjectURL(new Blob([ics], { type: "text/calendar" })), download: `${trip.ti.replace(/\W+/g, "-")}${only ? "-day-" + only.n : ""}.ics` });
