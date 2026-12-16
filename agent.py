@@ -1505,10 +1505,16 @@ def answer(text, earlier="", today=None, extra=None, started=None):
     saved["start"], saved["cheaper"] = trip["st"], cheaper
     language = request.get("language")
     if language and language != "en" and TOTAL_SECONDS - 3 - (time.monotonic() - started) >= 2:
-        done, how_said = call_models(TRANSLATE_PROMPT.format(language=language), json.dumps({"text": messages[0]}, ensure_ascii=False),
+        links = re.findall(r"\]\((https?://[^)\s]+)\)", messages[0])
+        short = messages[0]
+        for i, url in enumerate(links):
+            short = short.replace(f"]({url})", f"](L{i})", 1)  # the long page link would not fit the model's answer
+        done, how_said = call_models(TRANSLATE_PROMPT.format(language=language), json.dumps({"text": short}, ensure_ascii=False),
                                      400, TOTAL_SECONDS - 3 - (time.monotonic() - started))
         said = (done or {}).get("text")
-        if isinstance(said, str) and said.count("](") == messages[0].count("]("):  # every link survived, else keep English
+        if isinstance(said, str) and all(said.count(f"](L{i})") == 1 for i in range(len(links))):  # every link came back, else keep English
+            for i, url in enumerate(links):
+                said = said.replace(f"](L{i})", f"]({url})")
             messages[0] = said + "\n\n" + "(The full plan and the guide's quotes are in English.)"
             note += f"; reply in {language}"
     return Reply(messages, note=note,
@@ -1883,27 +1889,37 @@ def changed_text(earlier, action, text):
     return f"{earlier}\n{said}"[-1500:] if said else earlier
 
 
-TRANSLATE_PROMPT = """Translate the "text" value into the language with code {language}. Keep Markdown, links, numbers,
-dates and place names exactly as they are. Reply with JSON only: {{"text": "..."}}"""
+TRANSLATE_PROMPT = """Translate the "text" value into the language with code {language}. Keep Markdown, link targets such as (L0),
+numbers, dates and place names exactly as they are. Reply with JSON only: {{"text": "..."}}"""
 
 CACHE_HOURS, CACHE_SIZE = 24, 40
-PREFS = ("diet", "pace", "quiet", "limited_walking")  # how someone travels, kept across their trips
+PREFS = ("diet", "pace")  # how someone travels, kept across their trips; true/false wishes can't be told apart from "not said"
 
 
 def cached(ctx, text):
     """The same message sent again within a day gets the same plan, at no AI cost (judges all send the example)."""
-    hit = (ctx.storage.get("cache") or {}).get(" ".join(text.lower().split()))
-    if hit and time.time() - hit["at"] < CACHE_HOURS * 3600:
-        trip = unpack(hit["trip"])
-        return Reply(hit["messages"], note="from the 24 h cache", card=trip_card(trip, page_link(trip)), trip=trip,
-                     request=hit["request"])
+    try:
+        hit = (ctx.storage.get("cache") or {}).get(" ".join(text.lower().split()))
+        if hit and time.time() - hit["at"] < CACHE_HOURS * 3600:
+            trip = unpack(hit["trip"])
+            return Reply(hit["messages"], note="from the 24 h cache", card=trip_card(trip, page_link(trip)), trip=trip,
+                         request={**hit["request"], "prefs": {}})
+    except Exception:  # a broken cache only costs the saving
+        return None
 
 
 def remember(ctx, text, reply):
-    if reply.trip and "from the 24 h cache" not in reply.note:
+    """Keep only plans the AI both read and picked, with nobody's saved preferences in them."""
+    note = reply.note or ""
+    if not reply.trip or "cache" in note or note.startswith("read by simple patterns") or "stops picked by rules" in note:
+        return
+    try:
         store = ctx.storage.get("cache") or {}
-        store[" ".join(text.lower().split())] = {"messages": reply.messages, "trip": pack(reply.trip), "request": reply.request, "at": time.time()}
+        store[" ".join(text.lower().split())] = {"messages": reply.messages, "trip": pack(reply.trip),
+                                                 "request": {**reply.request, "prefs": {}}, "at": time.time()}
         ctx.storage.set("cache", dict(sorted(store.items(), key=lambda kv: kv[1]["at"])[-CACHE_SIZE:]))
+    except Exception:
+        pass
 
 
 @chat.on_message(ChatMessage)
@@ -1917,15 +1933,15 @@ async def on_message(ctx: Context, sender: str, msg: ChatMessage):
     chat_id = str(getattr(ctx, "session", "") or "")
     key, latest = f"trip:{sender}:{chat_id}", f"trip:{sender}"  # each chat keeps its own plan
     action = read_action(text)
-    saved = ctx.storage.get(key) or (ctx.storage.get(latest) if text.startswith("{") else None) or {}  # a button may come in a new chat
+    saved = ctx.storage.get(key) or (ctx.storage.get(latest) if action and action["action"] != "details" else None) or {}  # a button may come in a new chat
     if time.time() - saved.get("at", 0) > KEEP_HOURS * 3600:
         saved = {}
     card, kind, base = None, "custom", text
     try:
         if action and saved:
-            base = saved["text"]  # a button keeps the trip's words unless it changes the trip
             words, card, kind, reply = await follow_up(action, saved)
             if words is not None:
+                base = saved["text"]  # Running late, Maps, page: the trip's words stay as they were
                 reply = reply or Reply([words])
                 reply.messages = [words]
             elif reply.trip and reply.trip["ti"] == unpack(saved["trip"])["ti"]:  # a change: keep every change so far
@@ -1935,7 +1951,8 @@ async def on_message(ctx: Context, sender: str, msg: ChatMessage):
         else:
             prefs = ctx.storage.get(f"prefs:{sender}") or {}
             reply = (None if prefs else cached(ctx, text)) or await reply_to(text, "", {"prefs": prefs} if prefs else None)
-            remember(ctx, text, reply)
+            if not prefs:
+                remember(ctx, text, reply)
     except Exception:
         ctx.logger.exception("Could not plan this trip")
         reply = Reply([f"Something broke on my side. Try it like this:\n\n{EXAMPLE}"])

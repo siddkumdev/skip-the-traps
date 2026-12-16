@@ -479,8 +479,17 @@ assert asyncio.run(chat('{"action": "late_keep"}'))[1].content[0].text == "Kept 
 assert "We are 4 people in total." in storage["trip:someone:"]["text"]  # a button change is kept in words for the next change
 asyncio.run(chat("3 days in Testville", "chat-b"))
 assert storage["trip:someone:chat-b"]["text"] == "3 days in Testville" and "4 people" in storage["trip:someone:"]["text"]  # chats apart
+assert "3 days in testville" not in (storage.get("cache") or {})  # a plan picked by rules is not kept for others
+asyncio.run(chat("2 days in Bigcity", "chat-b"))
+assert storage["trip:someone:chat-b"]["text"] == "2 days in Bigcity"  # a new trip in the same chat keeps its own words
+mem = SimpleNamespace(get=storage.get, set=storage.__setitem__)
+ai_plan = A.Reply(["plan"], note="read by Groq; stops picked by Groq", trip=saved_trip,
+                  request={"people": 2, "prefs": {"diet": ["halal"]}})
+A.remember(SimpleNamespace(storage=mem), "3 days in Testville", ai_plan)
 again = asyncio.run(chat("3 days in  testville", "chat-c"))
-assert "from the 24 h cache" in logged[-2] and "See your full plan" in again[1].content[0].text  # a repeat costs no AI request
+assert "from the 24 h cache" in logged[-2] and again[1].content[0].text == "plan"  # a repeat costs no AI request
+assert storage["cache"]["3 days in testville"]["request"]["prefs"] == {} and "prefs:someone" not in storage  # nobody's prefs spread
+A.remember(SimpleNamespace(storage=SimpleNamespace(get=lambda k: 1 / 0, set=None)), "x", ai_plan)  # a broken store is ignored
 storage.clear()
 assert "expired" in asyncio.run(chat('{"action": "cheaper"}'))[1].content[0].text
 A.get_json = offline
