@@ -105,6 +105,32 @@ footer{border-top:1px solid var(--line);padding:22px 0 40px;color:var(--mute);fo
 .samples a:hover .city,.samples a:focus-visible .city{color:var(--blue)}
 .samples .city{font-family:var(--serif);font-size:32px;line-height:1}
 .samples .q{color:var(--mute);font-size:14px}
+.land .gl{position:fixed;inset:0;z-index:0}
+.land .shade{position:fixed;inset:0;z-index:1;pointer-events:none;background:linear-gradient(90deg,rgba(20,17,15,.94) 0%,rgba(20,17,15,.72) 36%,rgba(20,17,15,0) 60%)}
+.land .bar{position:fixed;top:0;left:0;right:0;z-index:3;background:linear-gradient(var(--bg) 60%,rgba(20,17,15,0));display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 20px;font-size:13px;color:var(--mute)}
+.land .bar b{color:var(--ink);font-weight:500}
+.land .hud{position:fixed;top:54px;right:20px;z-index:3;background:rgba(20,17,15,.85);max-width:380px;text-align:right;font-size:15px;color:var(--blue2);border-top:1px solid var(--line);padding-top:8px}
+.land .beats{position:relative;z-index:2}
+.beat{min-height:100vh;display:flex;align-items:center;padding:90px 20px}
+.beat>div{max-width:460px;width:100%}
+.beat h1{font-size:clamp(52px,7vw,96px)}
+.beat .card{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:18px}
+.beat .card img{width:100%;aspect-ratio:16/10;object-fit:cover;border-radius:4px;display:block;margin-bottom:12px;background:#0e0d0c}
+.beat .card q{display:block;font-family:var(--serif);font-size:clamp(24px,3vw,30px);line-height:1.15;margin:8px 0 6px;quotes:"“" "”"}
+.beat .card .ask{font-family:var(--serif);font-size:26px;line-height:1.25;margin:8px 0 0}
+.beat .swap{background:var(--panel)}
+.beat .name{font-size:17px;font-weight:500;margin:2px 0}
+.land .hint{margin-top:28px;color:var(--mute);font-size:14px}
+.cpin{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--ink);text-shadow:0 1px 2px #000}
+.cpin:before{content:"";width:10px;height:10px;border-radius:50%;background:var(--blue);border:2px solid #14110F}
+.land .pin{background:#14110F;color:var(--blue2);border-color:var(--blue2)}
+.land .pin.lit{background:var(--blue);color:#14110F;border-color:#14110F}
+.land.orbit .pin,.land:not(.orbit) .cpin{visibility:hidden}
+.land .maplibregl-ctrl-attrib{background:rgba(20,17,15,.8);color:var(--mute)}
+.land .maplibregl-ctrl-attrib a{color:var(--blue2)}
+@media(max-width:759px){.land .shade{background:linear-gradient(0deg,rgba(20,17,15,.96) 0%,rgba(20,17,15,.78) 42%,rgba(20,17,15,0) 64%)}
+  .beat{align-items:flex-end;padding:96px 16px 36px}.land .hud{top:42px;left:16px;right:16px;text-align:left;max-width:none;font-size:13px;padding:6px 0}.land .bar{padding:12px 16px}.land .bar .long{display:none}
+  .beat .card img{aspect-ratio:16/9;max-height:150px}.beat .card q{font-size:22px}}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 </style>
 </head>
@@ -156,31 +182,152 @@ function readHash() {
   return { t: p.get("t"), d: +p.get("d") || 1, today: p.get("today") === "1" };
 }
 
-function emptyPage(message) {
+function tryBox() {
   const ask = SAMPLES[0].q;
+  return el("div", { class: "try" },
+    el("div", { class: "caps mute" }, "Try it: send this"),
+    el("p", { class: "ask" }, ask),
+    el("div", { class: "btns" },
+      el("a", { class: "btn main", href: AGENT }, "Chat with the agent on ASI:One"),
+      el("button", { class: "btn", onclick: e => navigator.clipboard.writeText(ask).then(() => { e.target.textContent = "Copied"; }) }, "Copy the prompt")),
+    el("p", { class: "trust" }, "Opens in a new tab. ASI:One asks for a free sign-in."));
+}
+
+function sampleList() {
+  return el("section", { class: "samples" },
+    el("div", { class: "caps mute" }, "No account? See real plans it made"),
+    SAMPLES.map(x => el("a", { href: x.h, onclick: () => scrollTo(0, 0) },
+      el("span", { class: "city" }, x.city),
+      el("span", { class: "q" }, "\u201c" + x.q + "\u201d"),
+      el("span", { class: "caps mute" }, `${x.stops} stops · open the plan`))));
+}
+
+function emptyPage(message) {
   app.replaceChildren(el("div", { class: "wrap empty" },
     el("h1", {}, "Skip the Traps", el("em", {}, "Trip plans that skip the tourist traps.")),
     el("p", { class: "lede" }, message || "Say where you are going, for how many days, with whom and on what budget. You get a timed day-by-day plan, and every stop is quoted from Wikivoyage, written by travellers."),
-    message ? null : el("div", { class: "try" },
-      el("div", { class: "caps mute" }, "Try it: send this"),
-      el("p", { class: "ask" }, ask),
-      el("div", { class: "btns" },
-        el("a", { class: "btn main", href: AGENT }, "Chat with the agent on ASI:One"),
-        el("button", { class: "btn", onclick: e => navigator.clipboard.writeText(ask).then(() => { e.target.textContent = "Copied"; }) }, "Copy the prompt")),
-      el("p", { class: "trust" }, "Opens in a new tab. ASI:One asks for a free sign-in.")),
-    el("section", { class: "samples" },
-      el("div", { class: "caps mute" }, "No account? See real plans it made"),
-      SAMPLES.map(x => el("a", { href: x.h },
-        el("span", { class: "city" }, x.city),
-        el("span", { class: "q" }, "\u201c" + x.q + "\u201d"),
-        el("span", { class: "caps mute" }, `${x.stops} stops · open the plan`))))));
+    message ? null : tryBox(),
+    sampleList()));
+}
+
+// The 3D landing: a globe that dives into Lisbon and draws Day 1 of a real sample plan as you scroll.
+// Free and keyless: MapLibre (map engine) and OpenFreeMap (tiles). Plan links never load it.
+const MAPLIBRE = "https://cdn.jsdelivr.net/npm/maplibre-gl@6.22.0/dist/";
+let leaveLanding = null;
+const km = (a, b) => { const r = Math.PI / 180, x = Math.sin((b.la - a.la) * r / 2) ** 2 + Math.cos(a.la * r) * Math.cos(b.la * r) * Math.sin((b.lo - a.lo) * r / 2) ** 2; return 12742 * Math.asin(Math.sqrt(x)); };
+const webgl = () => { try { const c = document.createElement("canvas"); return !!(c.getContext("webgl2") || c.getContext("webgl")); } catch (e) { return false; } };
+
+async function landing() {
+  if (!webgl()) return emptyPage();
+  let ml, plans;
+  try { [ml, plans] = await Promise.all([import(MAPLIBRE + "maplibre-gl.mjs"), Promise.all(SAMPLES.map(x => unpack(x.h.slice(3))))]); }
+  catch (e) { return emptyPage(); }
+  if (readHash().t) return;  // the visitor opened a plan while this loaded
+  if (!document.getElementById("mlcss")) document.head.append(el("link", { id: "mlcss", rel: "stylesheet", href: MAPLIBRE + "maplibre-gl.css" }));
+
+  // Every number shown comes from the sample plans themselves.
+  const lis = plans[0], stops = lis.days[0].s.filter(x => x.la != null), swap = (lis.sw || [])[0];
+  const allStops = plans.reduce((n, t) => n + t.days.reduce((m, d) => m + d.s.length, 0), 0);
+  const allSwaps = plans.reduce((n, t) => n + (t.sw || []).length, 0);
+  const sofar = stops.map((x, i) => stops.slice(1, i + 1).reduce((d, y, j) => d + km(stops[j], y), 0));
+  const line = n => ({ type: "Feature", geometry: { type: "LineString", coordinates: stops.slice(0, n).map(x => [x.lo, x.la]) } });
+  const orbitHud = `${plans.length} sample trips · ${allStops} stops, each quoted from Wikivoyage · ${allSwaps} tourist traps swapped for local picks`;
+  const plural = (n, w, many) => `${n} ${n === 1 ? w : many || w + "s"}`;
+
+  const gl = el("div", { class: "gl", "aria-hidden": "true" });
+  const hud = el("div", { class: "hud caps", "aria-hidden": "true" }, orbitHud);
+  const box = el("div", { class: "land orbit" },
+    gl, el("div", { class: "shade" }),
+    el("div", { class: "bar" }, el("span", {}, el("b", {}, "Skip the Traps"), el("span", { class: "long" }, " · trip plans")),
+      el("a", { href: SAMPLES[0].h, onclick: () => scrollTo(0, 0) }, el("span", { class: "long" }, "Skip the show: "), "Open the Lisbon plan")),
+    hud);
+
+  const beats = [];
+  const beat = (cam, hudText, done, ...kids) => { const node = el("section", { class: "beat" }, el("div", {}, ...kids)); beats.push({ node, cam, hud: hudText, done }); return node; };
+  const orbit = () => ({ center: [-25, 32], zoom: innerWidth < 760 ? 0.9 : 1.6, pitch: 0, bearing: 0 });
+  beat(orbit, orbitHud, 0,
+    el("h1", {}, "Skip the Traps", el("em", {}, "Trip plans that skip the tourist traps.")),
+    el("p", { class: "lede" }, "Say where you are going, for how many days, with whom and on what budget. You get a timed day-by-day plan, and every stop is quoted from Wikivoyage, written by travellers."),
+    el("div", { class: "btns" }, el("a", { class: "btn main", href: AGENT }, "Plan my trip on ASI:One"), el("a", { class: "btn", href: SAMPLES[0].h, onclick: () => scrollTo(0, 0) }, "See a sample plan")),
+    el("p", { class: "hint" }, "Scroll to dive into a real plan for Lisbon"));
+  beat(() => ({ ...gm.cameraForBounds(stops.map(x => [x.lo, x.la]).reduce((b, c) => b.extend(c), new ml.LngLatBounds([stops[0].lo, stops[0].la], [stops[0].lo, stops[0].la])), { padding: 60 }), pitch: 40, bearing: -10 }),
+    `${lis.ti} · ${plural(lis.d, "day")} · ${plural(lis.pp, "person", "people")} · ${lis.bu}`, 0,
+    el("div", { class: "card" }, el("div", { class: "caps mute" }, "The message that made this plan"), el("p", { class: "ask" }, "\u201c" + SAMPLES[0].q + "\u201d"),
+      el("p", { class: "read" }, `Day 1 has ${plural(stops.length, "stop")}. Keep scrolling to walk it.`)));
+  stops.forEach((x, i) => beat(() => ({ center: [x.lo, x.la], zoom: 15.4, pitch: 58, bearing: -25 + i * 18 }),
+    `Day 1 · ${clock(x.t)} · stop ${i + 1} of ${stops.length} · ${i ? `about ${sofar[i].toFixed(1)} km between stops so far` : "first stop"}`, i + 1,
+    el("div", { class: "card" },
+      x.im ? el("img", { src: filePath(x.im, 640), alt: "", loading: "lazy" }) : null,
+      el("div", { class: "caps mute" }, `${x.w} · ${clock(x.t)}`),
+      el("div", { class: "name" }, x.n, x.b ? el("span", { class: "tag" }, x.b) : null),
+      el("q", {}, x.q), el("div", { class: "read" }, "From Wikivoyage, written by travellers"))));
+  if (swap) beat(() => ({ center: [stops[0].lo, stops[0].la], zoom: 13, pitch: 25, bearing: 0 }),
+    `${plural((lis.sw || []).length, "tourist trap")} swapped in ${lis.ti}`, stops.length,
+    el("div", { class: "caps mute" }, "The trap it skipped"),
+    el("div", { class: "swap" },
+      el("div", { class: "skip" }, el("div", { class: "label caps" }, "Skip"), el("div", { class: "n" }, swap.skip.n), el("q", {}, swap.skip.q)),
+      el("div", { class: "go" }, el("div", { class: "label caps" }, "Go instead"), el("div", { class: "n" }, swap.go.n), el("q", {}, swap.go.q))));
+  beat(orbit, orbitHud, 0,
+    el("h2", {}, "Your trip next."),
+    el("p", { class: "lede" }, "Plan your own in ASI:One with a free sign-in, or open a sample plan with no account."),
+    tryBox(), sampleList());
+  box.append(el("div", { class: "beats" }, beats.map(b => b.node)));
+  app.replaceChildren(box);
+
+  const gm = new ml.Map({ container: gl, style: "https://tiles.openfreemap.org/styles/dark", ...orbit(), interactive: false, attributionControl: { compact: true }, maxPitch: 60 });
+  const pad = () => innerWidth < 760 ? { top: 80, bottom: innerHeight * 0.5, left: 0, right: 0 } : { top: 40, right: 40, bottom: 40, left: innerWidth * 0.42 };
+  gm.setPadding(pad());
+  let raf = 0, now = 0, last = 0, alive = true;
+  const fail = setTimeout(() => { if (!gm.loaded()) { leave(); emptyPage(); } }, 15000);
+  const pins = stops.map((x, i) => new ml.Marker({ element: el("div", { class: "pin" }, String(i + 1)) }).setLngLat([x.lo, x.la]));
+  const cities = plans.map(t => t.days[0].s.find(x => x.la != null)).map((x, i) => x && new ml.Marker({ element: el("div", { class: "cpin" }, SAMPLES[i].city), anchor: "left" }).setLngLat([x.lo, x.la])).filter(Boolean);
+
+  gm.on("style.load", () => {
+    gm.setProjection({ type: "globe" });
+    gm.setSky({ "atmosphere-blend": ["interpolate", ["linear"], ["zoom"], 0, 1, 6, 0] });
+    for (const l of gm.getStyle().layers) if (l.type === "background") gm.setPaintProperty(l.id, "background-color", "#14110F");
+    if (gm.getSource("openmaptiles")) gm.addLayer({ id: "b3d", type: "fill-extrusion", source: "openmaptiles", "source-layer": "building", minzoom: 14,
+      paint: { "fill-extrusion-color": "#2E2A26", "fill-extrusion-height": ["coalesce", ["get", "render_height"], 8], "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0], "fill-extrusion-opacity": 0.92 } });
+    gm.addSource("plan", { type: "geojson", data: line(stops.length) });
+    gm.addSource("done", { type: "geojson", data: line(0) });
+    gm.addLayer({ id: "plan", type: "line", source: "plan", paint: { "line-color": "#6FA8F5", "line-width": 2, "line-opacity": 0.6, "line-dasharray": [2, 2] } });
+    gm.addLayer({ id: "done", type: "line", source: "done", paint: { "line-color": "#6FA8F5", "line-width": 4 } });
+    pins.concat(cities).forEach(m => m.addTo(gm));
+  });
+  gm.on("load", () => clearTimeout(fail));
+
+  let at = -1;
+  function go(i) {
+    if (i === at || !gm.isStyleLoaded()) return;
+    const far = at < 0 || beats[at].cam === orbit || beats[i].cam === orbit;
+    at = i; const b = beats[i];
+    hud.textContent = b.hud;
+    box.classList.toggle("orbit", b.cam === orbit);
+    pins.forEach((m, j) => m.getElement().classList.toggle("lit", j < b.done));
+    gm.getSource("done").setData(line(b.done));
+    const cam = b.cam();
+    reduce ? gm.jumpTo(cam) : gm.flyTo({ ...cam, duration: far ? 3200 : 1800, essential: true });
+  }
+  // A beat takes over when it reaches the middle of the screen.
+  const seen = new IntersectionObserver(es => es.forEach(e => e.isIntersecting && go(beats.findIndex(b => b.node === e.target))), { rootMargin: "-45% 0px -45% 0px" });
+  gm.once("load", () => { beats.forEach(b => seen.observe(b.node)); });
+  // Slow spin while in orbit, never with reduced motion.
+  const spin = t => { if (!alive) return; now = t;
+    if (!reduce && box.classList.contains("orbit") && gm.loaded() && !gm.isMoving() && last) { const c = gm.getCenter(); gm.jumpTo({ center: [c.lng + (now - last) * 0.004, c.lat] }); }
+    last = now; raf = requestAnimationFrame(spin); };
+  raf = requestAnimationFrame(spin);
+  const resize = () => gm.setPadding(pad());
+  addEventListener("resize", resize);
+  function leave() { alive = false; cancelAnimationFrame(raf); clearTimeout(fail); seen.disconnect(); removeEventListener("resize", resize); gm.remove(); leaveLanding = null; }
+  leaveLanding = leave;
 }
 
 let trip, map, layers, current = 1;
 
 async function start() {
+  if (leaveLanding) leaveLanding();
   const h = readHash();
-  if (!h.t) return emptyPage();
+  if (!h.t) return landing();
   try { trip = await unpack(h.t); } catch (e) { return emptyPage("This link looks cut off. Copy the whole link from the chat and try again."); }
   current = Math.min(Math.max(h.d, 1), trip.days.length);
   render(h.today);
