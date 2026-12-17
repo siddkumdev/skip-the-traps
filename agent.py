@@ -211,6 +211,7 @@ def add_fame(places):
     for p in places:
         links = entities.get(p["wikidata"], {}).get("sitelinks") or {}
         p["fame"] = sum(1 for site in links if site.endswith("wiki"))
+        p["wp"] = (links.get("enwiki") or {}).get("title", "") if isinstance(links.get("enwiki"), dict) else ""
         if WORLD_FAMOUS.search(p["text"]):
             p["fame"] = max(p["fame"], FAMOUS)
 
@@ -246,6 +247,8 @@ cities: only when place is a country or region, your choice of where to stay, in
   the coast); on a short trip, one or two cities that fit best; [] when place is one city
 arrive_time: "HH:MM" (24 h) when they say when they arrive on the first day ("we land at 4pm"), else null
 leave_time: "HH:MM" (24 h) when they say when they leave on the last day ("flight home at 6pm"), else null
+passport: the traveller's nationality as a 3-letter ISO code when they say it ("I'm Indian" gives "IND",
+  "on a UK passport" gives "GBR"), else null
 diet: food needs, such as "vegetarian", "vegan", "halal", "kosher", "gluten-free"; [] if none
 language: the two-letter code of the language the (latest) message is written in, such as "en", "es", "hi"
 quotes: {{"people": the exact words of the message that say who travels, "start_date": the exact words that give the date}},
@@ -416,6 +419,7 @@ def tidy(data):
             "search_terms": words(data.get("search_terms")),
             "arrive": minutes_of(data.get("arrive_time")), "leave": minutes_of(data.get("leave_time")),
             "diet": words(data.get("diet")),
+            "passport": str(data["passport"]).upper() if re.fullmatch(r"[A-Za-z]{3}", str(data.get("passport") or "")) else None,
             "language": str(data.get("language") or "").lower()[:2] if re.fullmatch(r"[a-zA-Z]{2}", str(data.get("language") or "")) else None,
             "new_trip": data.get("new_trip") if isinstance(data.get("new_trip"), bool) else None,
             "cities": [(c.get("name").strip()[:60], count(c.get("days"), 1, 60)) for c in data.get("cities") or []
@@ -599,7 +603,7 @@ def plain(name):
     return unicodedata.normalize("NFKD", name.split(" (")[0]).encode("ascii", "ignore").decode().lower().strip()
 
 
-def choose_cities(wikitext, days, said="", prefer=(), avoid=()):
+def choose_cities(wikitext, days, said="", prefer=(), avoid=(), weather=None):
     """For a country or huge city: the AI's cities (`prefer`, in travel order) when the guide has them,
     else the cities (or boroughs) the traveller named, else the first one listed, then the nearest ones."""
     section = re.search(r"==\s*(?:Cities|Cities and towns|Towns|Boroughs|Districts)\s*==(.*?)(?=\n==[^=]|\Z)", wikitext, re.S)
@@ -639,9 +643,14 @@ def choose_cities(wikitext, days, said="", prefer=(), avoid=()):
     if ours:  # the AI's cities, topped up with the nearest ones the guide covers when some have no guide
         ours += [p for p in named if p not in ours and enough(p)]  # the traveller named it, so it stays
         ours = [c for c in ours if not any(c[0].startswith(o[0] + "/") for o in ours)]  # "Lisbon/Belém" is part of Lisbon
-        return (ours + others)[:max(min(len(prefer), 4), min(len(ours), 4))]
-    extra = 0 if days < 4 else 1 if days < 7 else 2
-    return ([first] + named[1:] + others)[:max(1 + extra, min(len(named), 3))]
+        chosen = (ours + others)[:max(min(len(prefer), 4), min(len(ours), 4))]
+    else:
+        extra = 0 if days < 4 else 1 if days < 7 else 2
+        chosen = ([first] + named[1:] + others)[:max(1 + extra, min(len(named), 3))]
+    if not weather:
+        return chosen
+    pool = [p for p in pages if p not in chosen and p[0] not in skipped and enough(p) and spot(p[1])]
+    return season_swap(chosen, pool, named, weather, spot)
 
 
 def name_words(text):
@@ -937,6 +946,264 @@ def rain_swaps(built, rain):
     return wet
 
 
+# ---------- extra facts from free services (each one optional: a slow or broken service only drops its line) ----------
+
+SNOW_WISH = re.compile(r"\bsnow|\bski(?:s|ing)?\b|snowboard|winter sports", re.I)
+WARM_WISH = re.compile(r"\bbeach|\bswim|sunbath|\bwarm\b|\bsunny\b|\bsunshine|tropical", re.I)
+FACTS = ThreadPoolExecutor(8)  # background lookups that run while the AI picks the stops
+COUNTRY, ISO3 = {}, {}
+GOVUK_SLUG = {"united states": "usa", "united states of america": "usa", "people's republic of china": "china",
+              "czechia": "czech-republic", "turkiye": "turkey", "cote d'ivoire": "cote-d-ivoire", "united kingdom": None,
+              "the netherlands": "netherlands", "democratic republic of the congo": "democratic-republic-of-the-congo"}
+ADVICE = {"avoid_all_travel_to_whole_country": "advises against all travel there",
+          "avoid_all_but_essential_travel_to_whole_country": "advises against all but essential travel there",
+          "avoid_all_travel_to_parts": "advises against all travel to parts of the country",
+          "avoid_all_but_essential_travel_to_parts": "advises against all but essential travel to parts of the country"}
+
+
+def fetch(url, data=None, timeout=3):
+    """JSON from a free service, or None on any failure."""
+    try:
+        request = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT, "Accept": "application/json",
+                                                                   **({"Content-Type": "application/json"} if data else {})})
+        with urllib.request.urlopen(request, timeout=timeout) as r:
+            return json.load(r)
+    except Exception:
+        return None
+
+
+def geo_of(wikitext):
+    geo = re.search(r"\{\{geo\|\s*([-\d.]+)\s*\|\s*([-\d.]+)", wikitext or "")
+    return {"lat": float(geo[1]), "lon": float(geo[2])} if geo else None
+
+
+def last_year(start, days):
+    """The trip's dates a year back (two when last year's aren't in the archive yet; it lags about 5 days)."""
+    for back in (1, 2):
+        try:
+            begin = start.replace(year=start.year - back)
+        except ValueError:  # 29 Feb
+            begin = start.replace(year=start.year - back, day=28)
+        end = begin + timedelta(days=min(days, MAX_DAYS) - 1)
+        if end <= date.today() - timedelta(days=6):
+            return begin, end
+    return None
+
+
+def history(spots, start, days):
+    """Each spot's daily weather on the same dates last year (snow depth m, mean °C, rain mm, sunset), from Open-Meteo's
+    archive in one call; [] when there are no dates or the call fails."""
+    span = last_year(start, days) if start and spots else None
+    if not span:
+        return []
+    data = fetch("https://archive-api.open-meteo.com/v1/archive?" + urllib.parse.urlencode({
+        "latitude": ",".join(f"{s['lat']:.3f}" for s in spots), "longitude": ",".join(f"{s['lon']:.3f}" for s in spots),
+        "start_date": span[0].isoformat(), "end_date": span[1].isoformat(), "timezone": "auto",
+        "daily": "snow_depth_max,temperature_2m_mean,precipitation_sum,sunset"}), timeout=3)
+    data = [data] if isinstance(data, dict) else data or []
+    return [dict(d.get("daily") or {}, year=span[0].year) for d in data] if len(data) == len(spots) else []
+
+
+def season_fit(daily, wish):
+    """(days that suit the wish, days known): snow on the ground (5 cm or more), or a warm day (22 °C or more on average)."""
+    values = [v for v in daily.get("snow_depth_max" if wish == "snow" else "temperature_2m_mean") or [] if v is not None]
+    return sum(v >= (0.05 if wish == "snow" else 22) for v in values), len(values)
+
+
+def season_swap(chosen, pool, keep, weather, spot):
+    """Swap each chosen city that had none of the wished weather on these dates last year for a listed city that had
+    the most of it. Cities the traveller named stay. Writes what it found to weather["out"]."""
+    options = [c for c in chosen if spot(c[1])] + pool
+    daily = history([spot(c[1]) for c in options], weather["start"], weather["days"])
+    if not daily:
+        return chosen
+    fits = {c[0]: season_fit(d, weather["wish"]) for c, d in zip(options, daily)}
+    spare = sorted((c for c in pool if fits[c[0]][0]), key=lambda c: -fits[c[0]][0])
+    new, swaps = list(chosen), []
+    for c in chosen:
+        if c[0] in fits and not fits[c[0]][0] and c not in keep and spare:
+            better = spare.pop(0)
+            new[new.index(c)] = better
+            swaps.append((c[0], better[0]))
+    if swaps:  # travel order: start where the first city was, then always the nearest next one
+        ordered = [new.pop(0)]
+        while new:
+            here = spot(ordered[-1][1])
+            new.sort(key=lambda c: distance_km(here, spot(c[1])) if here and spot(c[1]) else 0)
+            ordered.append(new.pop(0))
+        new = ordered
+    weather["out"] = {"swaps": swaps, "fits": {c[0]: fits[c[0]] for c in new if c[0] in fits}, "year": daily[0]["year"]}
+    return new
+
+
+def country_at(spot):
+    """(ISO 2-letter code, English name) of the country at a point, from OpenStreetMap's Nominatim; cached."""
+    key = (round(spot["lat"], 1), round(spot["lon"], 1))
+    if key not in COUNTRY:
+        address = (fetch("https://nominatim.openstreetmap.org/reverse?" + urllib.parse.urlencode(
+            {"format": "jsonv2", "zoom": 3, "accept-language": "en", "lat": spot["lat"], "lon": spot["lon"]})) or {}).get("address") or {}
+        if not address.get("country_code"):
+            return None
+        COUNTRY[key] = (address["country_code"].upper(), address.get("country", ""))
+    return COUNTRY[key]
+
+
+def holidays(iso2, start, days):
+    """[(date, name)] of nationwide public holidays during the trip, from Nager.Date."""
+    end, found = start + timedelta(days=days), []
+    for year in sorted({start.year, (end - timedelta(days=1)).year}):
+        for h in fetch(f"https://date.nager.at/api/v3/PublicHolidays/{year}/{iso2}") or []:
+            try:
+                day = date.fromisoformat(h["date"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if start <= day < end and h.get("global", True):
+                found.append((day, h.get("name") or h.get("localName") or "a public holiday"))
+    return found
+
+
+def advice(country):
+    """The UK government's travel advice level for the country, with its page; None when GOV.UK has no page."""
+    name = plain(country).replace("’", "'")
+    slug = GOVUK_SLUG.get(name, re.sub(r"[^a-z]+", "-", name).strip("-"))
+    data = fetch(f"https://www.gov.uk/api/content/foreign-travel-advice/{slug}") if slug else None
+    if not data or "details" not in data:
+        return None
+    status = data["details"].get("alert_status") or []
+    said = "; ".join(ADVICE.get(s, s.replace("_", " ")) for s in status) or "has no warnings against travel there"
+    return {"t": f"UK travel advice for {country} {said}.", "u": f"https://www.gov.uk/foreign-travel-advice/{slug}",
+            "w": bool(status), "up": (data.get("public_updated_at") or "")[:10]}
+
+
+def visa(passport, iso2):
+    """Visa need for this passport, from Can I enter's free check (a secondary source), with the official apply link."""
+    if iso2 not in ISO3:
+        found = fetch(f"https://api.worldbank.org/v2/country/{iso2}?format=json")
+        try:
+            ISO3[iso2] = found[1][0]["id"]
+        except (TypeError, IndexError, KeyError):
+            return None
+    if ISO3[iso2] == passport:
+        return None
+    data = fetch("https://api.canienter.com/free/check?" + urllib.parse.urlencode({"passport": passport, "destination": ISO3[iso2]}))
+    if not data or not data.get("requirement_label"):
+        return None
+    return {"p": (data.get("passport") or {}).get("name") or passport, "t": data["requirement_label"],
+            "d": data.get("allowed_stay_days"), "u": (data.get("apply") or {}).get("url") or ""}
+
+
+def ski_near(iso2, spots, reach_km=150):
+    """Up to 2 ski resorts within reach of the trip's cities, from Veabird."""
+    near = []
+    for r in (fetch("https://veabird.com/api/v1/ski/resorts?" + urllib.parse.urlencode({"query": iso2, "limit": 100})) or {}).get("resorts") or []:
+        if r.get("country") != iso2 or r.get("lat") is None:
+            continue
+        km, city = min((distance_km(s, r), name) for name, s in spots.items())
+        if km <= reach_km:
+            near.append({"n": r["name"], "km": round(km / 5) * 5, "c": city, "u": r.get("page") or "https://veabird.com/",
+                         "v": r.get("verticalFt")})
+    return sorted(near, key=lambda r: r["km"])[:2]
+
+
+def costs(city):
+    """Typical daily spend per budget level in US dollars, transit pass, taxi start and tipping custom, from TieredTravel."""
+    slug = re.sub(r"[^a-z]+", "-", plain(city)).strip("-")
+    data = fetch(f"https://tieredtravel.com/api/v1/destinations/{slug}")
+    if not data or not data.get("tier_guides"):
+        return None
+    tiers = {t["tier"]: [t["daily_cost_min"], t["daily_cost_max"]] for t in data["tier_guides"]
+             if t.get("tier") in ("budget", "midrange", "luxury") and t.get("daily_cost_min")}
+    return {"c": data.get("name") or city, "ti": tiers, "pass": data.get("transit_day_pass"), "taxi": data.get("taxi_base_fare"),
+            "tip": shorten(data.get("tipping_custom") or "", 150), "best": data.get("best_months") or "",
+            "u": f"https://tieredtravel.com/destinations/{slug}"} if tiers else None
+
+
+def country_facts(spot, start, days, passport, wish, spots):
+    """Holidays, UK travel advice, visa and nearby ski resorts for the trip's country. Any part may be None."""
+    found = country_at(spot) if spot else None
+    if not found:
+        return {}
+    iso2, name = found
+    with ThreadPoolExecutor(4) as pool:
+        jobs = {"hol": pool.submit(holidays, iso2, start, days) if start else None,
+                "adv": pool.submit(advice, name) if name else None,
+                "visa": pool.submit(visa, passport, iso2) if passport else None,
+                "ski": pool.submit(ski_near, iso2, spots) if wish == "snow" and spots else None}
+        out = {"country": name}
+        for key, job in jobs.items():
+            try:
+                out[key] = job.result(timeout=4) if job else None
+            except Exception:
+                out[key] = None
+    return out
+
+
+def walk_routes(built, timeout=2.0):
+    """Fill WALKS with street walking times for the plan's short hops, from the FOSSGIS Valhalla server (OpenStreetMap
+    data): one request per day, 3 at a time. Hops it can't route keep the straight-line estimate."""
+    def one(points):
+        data = fetch("https://valhalla1.openstreetmap.de/route", json.dumps({
+            "locations": [{"lat": p["lat"], "lon": p["lon"]} for p in points], "costing": "pedestrian", "units": "km"}).encode(), timeout)
+        legs = (data or {}).get("trip", {}).get("legs") or []
+        if len(legs) == len(points) - 1:
+            for a, b, leg_ in zip(points, points[1:], legs):
+                WALKS[(spot_key(a), spot_key(b))] = (leg_["summary"]["length"], leg_["summary"]["time"] / 60)
+
+    days = []
+    for b in built:
+        points = [p for _, p in b["stops"]] + [b["home"]]
+        points = [p for p in points if spot_key(p)]
+        if any(distance_km(a, c) <= 2 and (spot_key(a), spot_key(c)) not in WALKS for a, c in zip(points, points[1:])):
+            days.append(points)
+    if len(WALKS) > 5000:
+        WALKS.clear()
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(one, days))
+    return bool(days)
+
+
+def pageviews(places):
+    """Wikipedia views in the last 30 days for places with an English article: one batched request (50 at most)."""
+    titles = list(dict.fromkeys(p["wp"] for p in places if p.get("wp")))[:50]
+    if not titles:
+        return
+    try:
+        data = get_json("en.wikipedia.org", action="query", prop="pageviews", pvipdays=30, redirects=1, titles="|".join(titles))["query"]
+        renamed = {r["from"]: r["to"] for key in ("normalized", "redirects") for r in data.get(key, [])}
+        views = {p["title"]: sum(v or 0 for v in (p.get("pageviews") or {}).values()) for p in data.get("pages", [])}
+    except Exception:
+        return
+    for p in places:
+        title = p.get("wp")
+        title = renamed.get(renamed.get(title, title), renamed.get(title, title))
+        if title in views and views[title]:
+            p["pv"] = views[title]
+
+
+def short_link(url):
+    """An is.gd short link to the plan page (is.gd keeps the long link, which holds the plan but no names), or None."""
+    if len(url) > 4900:
+        return None
+    found = fetch("https://is.gd/create.php?" + urllib.parse.urlencode({"format": "json", "url": url}), timeout=2)
+    return (found or {}).get("shorturl")
+
+
+def daylight_swaps(built, sunsets):
+    """When the sun sets before 16:30, swap an outdoor afternoon sight with an indoor morning one. Returns the days changed."""
+    moved = []
+    for b in built:
+        if sunsets.get(b["n"], 24 * 60) >= 16 * 60 + 30:
+            continue
+        slots = [w for w, _ in b["stops"]]
+        if "Morning" in slots and "Afternoon" in slots:
+            i, j = slots.index("Morning"), slots.index("Afternoon")
+            am, pm = b["stops"][i][1], b["stops"][j][1]
+            if OUTDOOR.search(f"{pm['name']} {pm['text'][:200]}") and not OUTDOOR.search(f"{am['name']} {am['text'][:200]}"):
+                b["stops"][i], b["stops"][j] = ("Morning", pm), ("Afternoon", am)
+                moved.append(b["n"])
+    return moved
+
+
 def country_of(titles):
     """{guide page: its country's Wikidata id}, from Wikidata; {} when the lookup fails."""
     try:
@@ -1070,11 +1337,19 @@ def round_up(minutes, step=5):
     return int(math.ceil(minutes / step) * step)
 
 
+WALKS = {}  # (from, to) as rounded coordinates: (km, minutes) on foot along real streets, from Valhalla
+
+
+def spot_key(p):
+    return (round(p["lat"], 4), round(p["lon"], 4)) if p.get("lat") is not None and not p.get("approx") else None
+
+
 def move(a, b):
-    """(how, km, minutes) between two places. Streets add about 30% to a straight line."""
-    km = distance_km(a, b) * 1.3
+    """(how, km, minutes) between two places: street walking time when Valhalla gave one, else a straight line plus 30%."""
+    real = WALKS.get((spot_key(a), spot_key(b)))
+    km = real[0] if real else distance_km(a, b) * 1.3
     if km <= 1.5:
-        return "Walk", km, max(5, round_up(km / 4.5 * 60))
+        return "Walk", km, max(5, round_up(real[1] if real else km / 4.5 * 60))
     return "Public transport or taxi", km, round_up(10 + km / 18 * 60)
 
 
@@ -1369,12 +1644,15 @@ def answer(text, earlier="", today=None, extra=None, started=None):
         else:
             money_line = f"You asked for a low budget, so I picked {' and '.join(t.lower() for t in tiers)} places only."
 
+    wishes = " ".join(request["likes"] + request.get("search_terms", []) + request["must_see"])
+    wish = "snow" if SNOW_WISH.search(wishes) else "warm" if WARM_WISH.search(wishes) else None
+    weather = {"wish": wish, "start": request["start"], "days": days, "out": {}} if wish and request["start"] else None
     cities = [(title, *load_city(title, pages[title]))]
     if len([p for p in cities[0][1] if p["kind"] != "sleep"]) < 8:
         with ThreadPoolExecutor(3) as pool:  # Wikimedia asks for 3 requests at once at most
             chosen = pool.map(lambda c: (c[0], *load_city(*c)), choose_cities(pages[title], days, f"{earlier} {text}",
                                                                               [n for n, _ in request.get("cities") or []],
-                                                                              request["avoid"]))
+                                                                              request["avoid"], weather))
             cities = list(chosen) or cities
     cities, borrowed = fill_thin(cities, days, started)
     cities = [c for c in cities if any(p["kind"] in ("see", "do") for p in c[1])]
@@ -1402,7 +1680,22 @@ def answer(text, earlier="", today=None, extra=None, started=None):
             if other:
                 p["tips"].append(f"Quieter nearby: {other['name']}, “{reason(other)}”")
 
-    left = TOTAL_SECONDS - 2.5 - (time.monotonic() - started)  # building and sending the reply takes the rest
+    spots = {n: geo_of(t) or next(({"lat": p["lat"], "lon": p["lon"]} for p in ps if p.get("lat") is not None), None)
+             for n, ps, t in cities}
+    spots = {n: s for n, s in spots.items() if s}
+    late = {"wx": FACTS.submit(history, list(spots.values()), request["start"], days) if request["start"] and spots else None,
+            "facts": FACTS.submit(country_facts, geo_of(pages[title]) or next(iter(spots.values()), None), request["start"], days,
+                                  request.get("passport"), wish, spots),
+            "cost": [FACTS.submit(costs, n.split("/")[0]) for n in dict.fromkeys(c[0] for c in cities)][:4]}
+    time_left = lambda: TOTAL_SECONDS - 2.5 - (time.monotonic() - started)  # building and sending the reply takes the rest
+
+    def wait(job, cap=3.0):
+        try:
+            return job.result(timeout=max(0.05, min(cap, time_left() - 0.3))) if job else None
+        except Exception:
+            return None  # late or failed: that line is left out
+
+    left = time_left()
     keep = (extra or {}).get("keep")
     picks, how, missing, wish_words = pick_stops(f"{earlier} {text}" + (f"\nKeep these sights on the same days, change only where to eat and drink: {keep}" if keep else ""), [(n, allowed([p for p in places if p["kind"] != "sleep"], request["avoid"],
                                                               [m for m in must if m["city"] == n], tiers))
@@ -1443,6 +1736,26 @@ def answer(text, earlier="", today=None, extra=None, started=None):
     lost += [w for w in unmet if w not in ideas]
     place_ideas(ideas, built)
     wet = rain_swaps(built, rain_by_day(built[0]["home"], request["start"], len(built))) if built else []
+    past = dict(zip(spots, wait(late["wx"], 2) or []))  # city: last year's daily weather on these dates
+    sunsets, weather_by_day = {}, {}
+    for b in built:
+        daily = past.get(b["c"]) or {}
+        i = b["n"] - 1
+        try:
+            sunset = daily["sunset"][i]
+            sunsets[b["n"]] = int(sunset[11:13]) * 60 + int(sunset[14:16])
+        except (KeyError, IndexError, TypeError, ValueError):
+            pass
+        try:
+            weather_by_day[b["n"]] = [round(daily["temperature_2m_mean"][i]), round((daily["snow_depth_max"][i] or 0) * 100),
+                                      round(daily["precipitation_sum"][i] or 0, 1)]
+        except (KeyError, IndexError, TypeError):
+            pass
+    dark = daylight_swaps(built, sunsets)
+    jobs = [FACTS.submit(walk_routes, built, min(2.0, time_left() - 1)) if time_left() > 2.5 else None,
+            FACTS.submit(pageviews, [p for b in built for _, p in b["stops"]]) if time_left() > 1.5 else None]
+    routed = bool(wait(jobs[0], 2.5))
+    wait(jobs[1], 1.5)
     arrive, leave = request.get("arrive"), request.get("leave")
     for b in built:
         start = b["tr"]["m"] + 8 * 60 + 30 if b["tr"] else arrive + 90 if arrive and b["n"] == 1 else None
@@ -1450,10 +1763,25 @@ def answer(text, earlier="", today=None, extra=None, started=None):
         rows = schedule(fit(b["stops"], start, end), b["dt"].weekday() if b["dt"] else None, start)
         day_texts.append(day_message(b["n"], b["dt"], b["c"], rows, b["area"], b["home"], b["tr"]))
         trip_days.append({**trip_day(b["n"], b["dt"], b["c"], rows, b["area"], b["home"]), **({"tr": b["tr"]} if b["tr"] else {}),
-                          **({"rn": b["rain"]} if b.get("rain") else {})})
+                          **({"rn": b["rain"]} if b.get("rain") else {}),
+                          **({"ss": sunsets[b["n"]]} if b["n"] in sunsets else {}),
+                          **({"wx": weather_by_day[b["n"]]} if b["n"] in weather_by_day else {})})
     meals = [p for b in built for w, p in b["stops"] if p["kind"] == "eat"]
     unsure = [d for d in diet if not any(matches(f"{p['name']} {p['text']}", d) for p in meals)]
-    times = ([f"rain is likely on day {', '.join(map(str, wet))}, so indoor sights go there and outdoor ones on drier days"] if wet else []) + \
+    facts = wait(late["facts"], 2) or {}
+    cost = [c for c in (wait(j, 1) for j in late["cost"]) if c]
+    out = (weather or {}).get("out") or {}
+    word = {"snow": "snow on the ground", "warm": "a warm day (22 °C or more)"}.get(wish)
+    season = [f"I swapped {a} for {b}, which had {word} on {out['fits'][b][0]} of {out['fits'][b][1]} days on these dates in {out['year']}"
+              for a, b in out.get("swaps", [])]
+    season += [f"{c} had {word} on {f[0]} of {f[1]} days on these dates in {out['year']}" for c, f in out.get("fits", {}).items()
+               if c not in {b for _, b in out.get("swaps", [])}][:2] if out else []
+    holiday_lines = [f"{d:%a %d %b} is {n}, a public holiday: expect crowds, and check opening hours" for d, n in facts.get("hol") or []][:3]
+    times = season + holiday_lines + \
+        ([f"sunset is early (about {clock(min(sunsets.values()))}), so outdoor sights moved to the morning on day "
+          f"{', '.join(map(str, dark))}"] if dark else []) + \
+        ([facts["adv"]["t"]] if facts.get("adv") and facts["adv"]["w"] else []) + \
+        ([f"rain is likely on day {', '.join(map(str, wet))}, so indoor sights go there and outdoor ones on drier days"] if wet else []) + \
         ([f"{title}'s guide is short, so I added sights from {', '.join(borrowed)} nearby"] if borrowed else []) + \
         ([f"the guide doesn't say which places here suit {' or '.join(unsure)} diets, so ask when you arrive"] if unsure else []) + \
         ([f"day 1 starts after you arrive at {clock(arrive)}"] if arrive else []) + \
@@ -1498,8 +1826,15 @@ def answer(text, earlier="", today=None, extra=None, started=None):
         "bu": f"{request['currency']} {request['budget']:,.0f} for the {request['covers']}" if request["budget"] else "",
         "as": assumed, "gk": times, "nf": lost, "wi": [{k: v for k, v in i.items() if k != "place"} for i in ideas.values()], "ban": banner(pages[title]), "mo": money_line, "qu": bool(request.get("quiet")), "days": trip_days, "sw": swaps[:3],
         "sk": [s.replace("**", "") for s in skips[:4]], "src": [n for n, _, _ in cities],
+        "hol": [[d.isoformat(), n] for d, n in facts.get("hol") or []], "adv": facts.get("adv"), "visa": facts.get("visa"),
+        "ski": facts.get("ski") or [], "cost": cost, "wy": out.get("year") or (next(iter(past.values()))["year"] if past else None),
+        "cr": [c for c, used in (("Open-Meteo", bool(past) or bool(out)), ("OpenStreetMap contributors, routes by Valhalla", routed),
+                                 ("Nager.Date", bool(facts.get("hol"))), ("GOV.UK", bool(facts.get("adv"))),
+                                 ("TieredTravel (CC BY 4.0)", bool(cost)), ("Data: Veabird", bool(facts.get("ski"))),
+                                 ("Can I enter", bool(facts.get("visa")))) if used],
         "stay": [{"c": n, "a": a, "ex": {"n": e["name"], "q": reason(e)} if e else None,
                   "links": stay_links(a, n, {**request, "days": days}, cap)} for n, a, e in homes]})
+    page = (short_link(page) if time_left() > 1 else None) or page
     head.append(f"\n**See it as a visual plan:** [open it]({page}). Map, photos, day timeline and weather, easy to share with your group.")
 
     tail = []
@@ -1558,6 +1893,7 @@ def trip_day(number, day_date, city, rows, area, home):
                       "h": place["hours"], "p": place["price"], "e": place.get("edited", ""),
                       "wd": place.get("wikidata", ""), "im": place.get("image", ""),
                       "mv": [way[0], round(way[1], 1), way[2]] if way else 0, "tp": place.get("tips", []),
+                      **({"pv": place["pv"]} if place.get("pv") else {}),
                       **({"qe": shorten(next(x for x in sentences(place["text"]) if QUIET.search(x)))} if QUIET.search(place["text"]) else {})})
     back = move(rows[-1][3], home)
     return {"n": number, "dt": day_date.isoformat() if day_date else "", "c": city, "s": stops, "fr": free,
@@ -1623,6 +1959,11 @@ def day_maps(d):
 def stop_rows(d, quiet=False):
     """Card list rows for one day: time and name, the guide's words, then when to leave and how to get on."""
     items, tr = [], d.get("tr")
+    sky = ([f"Sunset about {clock(d['ss'])}"] if d.get("ss") else []) + \
+        ([f"same day last year: about {d['wx'][0]} °C" + (f", {d['wx'][1]} cm of snow on the ground" if d["wx"][1] else "")
+          + (f", {d['wx'][2]} mm of rain" if d["wx"][2] >= 1 else ", dry")] if d.get("wx") else [])
+    if sky:
+        items.append({"children": [{"type": "text", "value": " · ".join(sky), "style": "muted"}]})
     if tr:
         items.append({"children": [
             {"type": "heading", "value": f"Travel · {tr['f']} to {tr['t']}", "level": 3},
@@ -1644,7 +1985,8 @@ def stop_rows(d, quiet=False):
             children.append({"type": "badge", "label": x["b"].capitalize(), "variant": "info"})
         if quiet and x.get("qe"):
             children.append({"type": "text", "value": f"Quiet, the guide says: “{x['qe']}”" if x["qe"] != x["q"] else "Quiet, in the guide's words above.", "style": "muted"})
-        children.append({"type": "text", "value": f"Price (guide): {x['p']}" if x["p"] else "No price in the guide", "style": "muted"})
+        children.append({"type": "text", "value": (f"Price (guide): {x['p']}" if x["p"] else "No price in the guide")
+                         + (f" · about {x['pv']:,} Wikipedia views in 30 days" if x.get("pv") else ""), "style": "muted"})
         children.append({"type": "text", "value": f"Leave {clock(x['l'])} · then {onward}", "style": "muted"})
         items.append({"children": children})
     return items
@@ -1677,6 +2019,20 @@ def trip_card(trip, page):
         children.append({"type": "text", "value": f"For {i['w']}: “{i['q']}” ({i['pg']} guide"
                                                   + (f", about {i['km']} km away)" if i["km"] else ")")
                                                   + (f". Added to day {i['on']}." if i.get("on") else "")})
+    for c in trip.get("cost") or []:
+        ti = c["ti"]
+        children.append({"type": "text", "style": "muted", "value": f"Typical daily spend in {c['c']}: " + ", ".join(
+            f"{label} USD {ti[k][0]}–{ti[k][1]}" for k, label in (("budget", "budget"), ("midrange", "mid-range"), ("luxury", "luxury")) if k in ti)
+            + (f". Transit day pass about USD {c['pass']}" if c.get("pass") else "") + (f". Tipping: {c['tip']}" if c.get("tip") else "")
+            + f" (TieredTravel, CC BY 4.0: {c['u']})"})
+    if trip.get("visa"):
+        v = trip["visa"]
+        children.append({"type": "text", "value": f"Visa on a {v['p']} passport: {v['t']}" + (f", up to {v['d']} days" if v.get("d") else "")
+                         + (f". Official site: {v['u']}" if v.get("u") else "") + ". From Can I enter; check the official site before you book."})
+    if trip.get("adv"):
+        children.append({"type": "text", "value": f"{trip['adv']['t']} {trip['adv']['u']}", "style": "muted"})
+    for r in trip.get("ski") or []:
+        children.append({"type": "text", "value": f"Skiing near {r['c']}: {r['n']}, about {r['km']} km away. {r['u']} (Data: Veabird)"})
     if trip.get("nf"):
         children.append({"type": "text", "value": "My travel guide lists no place for: " + ", ".join(trip["nf"]) + ". They may well exist there; look for a local tour.", "style": "muted"})
     items = []
@@ -1699,6 +2055,8 @@ def trip_card(trip, page):
     children.append({"type": "group", "direction": "row", "gap": 8, "children": tune})
     children.append({"type": "button", "label": "Open the visual plan",
                      "action": {"selection": {"action": "page"}, "redirect": page}})
+    if trip.get("cr"):
+        children.append({"type": "text", "value": "Places and quotes: Wikivoyage (CC BY-SA). Also: " + ", ".join(trip["cr"]) + ".", "style": "muted"})
     days = f"{trip['d']} day{'s' if trip['d'] > 1 else ''}"
     return {"root": {"type": "section", "title": f"{days} in {trip['ti']}, minus the traps",
                      "subtitle": " · ".join(facts), "children": children}}
@@ -2001,6 +2359,21 @@ async def on_message(ctx: Context, sender: str, msg: ChatMessage):
 @chat.on_message(ChatAcknowledgement)
 async def on_ack(ctx: Context, sender: str, msg: ChatAcknowledgement):
     pass
+
+
+REACH = {"Open-Meteo": "https://archive-api.open-meteo.com/v1/archive?latitude=43&longitude=141&start_date=2026-01-01&end_date=2026-01-01&daily=sunset",
+         "Valhalla": "https://valhalla1.openstreetmap.de/status", "Nominatim": "https://nominatim.openstreetmap.org/status?format=json",
+         "Nager": "https://date.nager.at/api/v3/AvailableCountries", "GOV.UK": "https://www.gov.uk/api/content/foreign-travel-advice/japan",
+         "World Bank": "https://api.worldbank.org/v2/country/JP?format=json", "Can I enter": "https://api.canienter.com/free/check?passport=GBR&destination=JPN",
+         "Veabird": "https://veabird.com/api/v1/ski/resorts?query=JP&limit=1", "TieredTravel": "https://tieredtravel.com/api/v1/destinations/tokyo",
+         "is.gd": "https://is.gd/create.php?format=json&url=https%3A%2F%2Fsiddkumdev.github.io%2Fskip-the-traps%2F"}
+
+
+@agent.on_event("startup")
+async def services_reachable(ctx: Context):
+    """Log once which free services answer from where the agent runs; one that doesn't only drops its line from plans."""
+    found = await asyncio.to_thread(lambda: list(FACTS.map(lambda u: fetch(u, timeout=8) is not None, REACH.values())))
+    ctx.logger.info("Services reachable: " + ", ".join(f"{k} {'yes' if ok else 'no'}" for k, ok in zip(REACH, found)))
 
 
 @agent.on_event("startup")

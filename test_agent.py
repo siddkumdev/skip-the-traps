@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import agent as A
+A.fetch = lambda *a, **k: None  # the free extra services stay offline in tests
 
 TODAY = date(2026, 12, 15)
 FULL = "1 day in Testville from 20 Dec, 2 adults, $300 for everything"
@@ -542,5 +543,31 @@ _seen, _real = [], A.answer
 A.answer = lambda text, *rest: _seen.append(text) or A.Reply(["ok"])
 asyncio.run(A.reply_to("@skipthetraps 2 days in Japan"))
 A.answer = _real
-assert _seen == ["2 days in Japan"], _seen  # ASI:One's "@handle " prefix is removed before reading
+assert _seen == ["2 days in Japan"], _seen
+
+# Free extra services: season swap, holidays, real walking times, early sunsets
+assert A.last_year(date(2028, 2, 29), 3)[0] == date(2026, 2, 28)  # 2027 is not in the archive yet, and 2026 has no 29 Feb
+_hist = A.history
+A.history = lambda spots, start, days: [{"snow_depth_max": [0, 0, 0], "year": 2026}, {"snow_depth_max": [0.4, 0.5, 0.6], "year": 2026},
+                                        {"snow_depth_max": [0.1, 0, 0], "year": 2026}][:len(spots)]
+_geo = lambda body: A.geo_of(body)
+_w = {"wish": "snow", "start": date(2027, 1, 20), "days": 3, "out": {}}
+_got = A.season_swap([("Warmtown", "{{geo|35|139}}")], [("Snowtown", "{{geo|43|141}}"), ("Slushtown", "{{geo|36|139}}")], [], _w, _geo)
+assert [c[0] for c in _got] == ["Snowtown"] and _w["out"]["swaps"] == [("Warmtown", "Snowtown")], (_got, _w)
+_w["out"] = {}
+assert [c[0] for c in A.season_swap([("Warmtown", "{{geo|35|139}}")], [("Snowtown", "{{geo|43|141}}")], [("Warmtown", "{{geo|35|139}}")], _w, _geo)] == ["Warmtown"]  # named: stays
+A.history = _hist
+A.fetch = lambda url, *a, **k: [{"date": "2027-01-11", "name": "Coming of Age Day", "global": True},
+                                {"date": "2027-03-01", "name": "Later Day", "global": True},
+                                {"date": "2027-01-12", "name": "Local Day", "global": False}] if "nager" in url else None
+assert A.holidays("JP", date(2027, 1, 10), 3) == [(date(2027, 1, 11), "Coming of Age Day")]
+A.fetch = lambda *a, **k: None
+_a, _b = {"lat": 10.0, "lon": 20.0}, {"lat": 10.009, "lon": 20.0}  # 1 km apart
+assert A.move(_a, _b)[0] == "Walk"
+A.WALKS[(A.spot_key(_a), A.spot_key(_b))] = (2.4, 30)  # a river in the way: the street route is long
+assert A.move(_a, _b)[0] == "Public transport or taxi" and A.move(_b, _a)[0] == "Walk"
+A.WALKS.clear()
+_day = {"n": 1, "stops": [("Morning", {"name": "Art Museum", "text": "Paintings."}), ("Afternoon", {"name": "Hill Park", "text": "Views."})]}
+assert A.daylight_swaps([_day], {1: 15 * 60 + 50}) == [1] and _day["stops"][0][1]["name"] == "Hill Park"
+assert A.daylight_swaps([_day], {1: 18 * 60}) == []  # ASI:One's "@handle " prefix is removed before reading
 print("all checks passed")
