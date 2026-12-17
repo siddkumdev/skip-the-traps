@@ -729,7 +729,7 @@ function beforeSection() {
     t.adv ? el("p", { class: "read" }, t.adv.t + " ", a(t.adv.u, "Read the advice")) : null,
     ...(t.hol || []).map(([d, n]) => el("p", { class: "read" }, `${fmtDate(d, { weekday: "short", day: "numeric", month: "short" })} is ${n}, a public holiday: expect crowds, and check opening hours.`)),
     ...(t.cost || []).map(c => el("p", { class: "read" }, `Typical daily spend in ${c.c}: ` + Object.keys(tier).filter(k => c.ti[k]).map(k => `${tier[k]} USD ${c.ti[k][0]}–${c.ti[k][1]}`).join(", ")
-      + (c.pass ? `. Transit day pass about USD ${c.pass}` : "") + (c.tip ? `. Tipping: ${c.tip}` : "") + (c.best ? ` Best months: ${c.best.replace(/\.+$/, "")}.` : " "), " ", a(c.u, "TieredTravel"), " (CC BY 4.0)")),
+      + (c.pass ? `. Transit day pass about USD ${c.pass}` : "") + (c.tip ? `. Tipping: ${c.tip}` : "") + (c.best ? ` Best months: ${c.best.replace(/\.+$/, "")}.` : " "), " ", a(c.u, "TieredTravel"))),
     ...(t.ski || []).map(r => el("p", { class: "read" }, `Skiing near ${r.c}: ${r.n}, about ${r.km} km away. `, a(r.u, "Snow and runs"), " (Data: Veabird)"))].filter(Boolean);
   return el("section", {}, el("h2", {}, "Before you go"), ...facts, el("div", { id: "weather" }),
     el("div", { class: "btns" },

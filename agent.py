@@ -1685,7 +1685,7 @@ def answer(text, earlier="", today=None, extra=None, started=None):
              for n, ps, t in cities}
     spots = {n: s for n, s in spots.items() if s}
     late = {"wx": FACTS.submit(history, list(spots.values()), request["start"], days) if request["start"] and spots else None,
-            "facts": FACTS.submit(country_facts, geo_of(pages[title]) or next(iter(spots.values()), None), request["start"], days,
+            "facts": FACTS.submit(country_facts, next(iter(spots.values()), None) or geo_of(pages[title]), request["start"], days,
                                   request.get("passport"), wish, spots),
             "cost": [FACTS.submit(costs, n.split("/")[0]) for n in dict.fromkeys(c[0] for c in cities)][:4]}
     time_left = lambda: TOTAL_SECONDS - 2.5 - (time.monotonic() - started)  # building and sending the reply takes the rest
@@ -1775,8 +1775,6 @@ def answer(text, earlier="", today=None, extra=None, started=None):
     word = {"snow": "snow on the ground", "warm": "a warm day (22 °C or more)"}.get(wish)
     season = [f"I swapped {a} for {b}, which had {word} on {out['fits'][b][0]} of {out['fits'][b][1]} days on these dates in {out['year']}"
               for a, b in out.get("swaps", [])]
-    season += [f"{c} had {word} on {f[0]} of {f[1]} days on these dates in {out['year']}" for c, f in out.get("fits", {}).items()
-               if c not in {b for _, b in out.get("swaps", [])}][:2] if out else []
     holiday_lines = [f"{d:%a %d %b} is {n}, a public holiday: expect crowds, and check opening hours" for d, n in facts.get("hol") or []][:3]
     times = season + holiday_lines + \
         ([f"sunset is early (about {clock(min(sunsets.values()))}), so outdoor sights moved to the morning on day "
@@ -1831,7 +1829,7 @@ def answer(text, earlier="", today=None, extra=None, started=None):
         "ski": facts.get("ski") or [], "cost": cost, "wy": out.get("year") or (next(iter(past.values()))["year"] if past else None),
         "cr": [c for c, used in (("Open-Meteo", bool(past) or bool(out)), ("OpenStreetMap contributors, routes by Valhalla", routed),
                                  ("Nager.Date", bool(facts.get("hol"))), ("GOV.UK", bool(facts.get("adv"))),
-                                 ("TieredTravel (CC BY 4.0)", bool(cost)), ("Data: Veabird", bool(facts.get("ski"))),
+                                 ("TieredTravel", bool(cost)), ("Data: Veabird", bool(facts.get("ski"))),
                                  ("Can I enter", bool(facts.get("visa")))) if used],
         "stay": [{"c": n, "a": a, "ex": {"n": e["name"], "q": reason(e)} if e else None,
                   "links": stay_links(a, n, {**request, "days": days}, cap)} for n, a, e in homes]})
@@ -2025,7 +2023,7 @@ def trip_card(trip, page):
         children.append({"type": "text", "style": "muted", "value": f"Typical daily spend in {c['c']}: " + ", ".join(
             f"{label} USD {ti[k][0]}–{ti[k][1]}" for k, label in (("budget", "budget"), ("midrange", "mid-range"), ("luxury", "luxury")) if k in ti)
             + (f". Transit day pass about USD {c['pass']}" if c.get("pass") else "") + (f". Tipping: {c['tip']}" if c.get("tip") else "")
-            + f" (TieredTravel, CC BY 4.0: {c['u']})"})
+            + f" (TieredTravel: {c['u']})"})
     if trip.get("visa"):
         v = trip["visa"]
         children.append({"type": "text", "value": f"Visa on a {v['p']} passport: {v['t']}" + (f", up to {v['d']} days" if v.get("d") else "")
