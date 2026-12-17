@@ -538,4 +538,9 @@ row = A.stop_rows({"n": 1, "fr": None, "home": {"mv": ["Walk", 1, 10]}, "s": [{"
     "qe": "A quiet temple.", "b": "", "im": "", "k": "see", "p": "", "mv": 0}]}, quiet=True)
 texts = [c.get("value", "") for c in row[0]["children"]]
 assert "No price in the guide" in texts and any("Quiet, the guide says" in x for x in texts), texts
+_seen, _real = [], A.answer
+A.answer = lambda text, *rest: _seen.append(text) or A.Reply(["ok"])
+asyncio.run(A.reply_to("@skipthetraps 2 days in Japan"))
+A.answer = _real
+assert _seen == ["2 days in Japan"], _seen  # ASI:One's "@handle " prefix is removed before reading
 print("all checks passed")

@@ -241,7 +241,9 @@ new_trip: only when there is an earlier message: true if the latest message asks
 If the (latest) message is not about planning a trip, set place to null.
 cities: only when place is a country or region, your choice of where to stay, in travel order without doubling back,
   as [{{"name": "Kyoto", "days": 3}}] with days adding up to the trip; follow what they want to see or skip
-  (for "the capital", name it); [] when place is one city
+  (for "the capital", name it); pick the places that best fit what they love and the season of their dates,
+  not just the capital or the most famous city (snow in winter: a snowy northern or mountain city; beaches:
+  the coast); on a short trip, one or two cities that fit best; [] when place is one city
 arrive_time: "HH:MM" (24 h) when they say when they arrive on the first day ("we land at 4pm"), else null
 leave_time: "HH:MM" (24 h) when they say when they leave on the last day ("flight home at 6pm"), else null
 diet: food needs, such as "vegetarian", "vegan", "halal", "kosher", "gluten-free"; [] if none
@@ -1827,6 +1829,7 @@ BUSY = ("The travel guide is busy right now, so I have no plan for you yet. Send
 
 
 async def reply_to(text, earlier="", extra=None):
+    text = re.sub(r"^\s*(?:@[\w.-]+[\s,:]*)+", "", text) or text  # ASI:One starts chats with "@skipthetraps "
     try:
         return await asyncio.wait_for(asyncio.to_thread(answer, text, earlier, None, extra, time.monotonic()), TOTAL_SECONDS)
     except (OSError, asyncio.TimeoutError):
