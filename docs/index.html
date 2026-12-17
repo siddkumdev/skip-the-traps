@@ -98,8 +98,23 @@ footer{border-top:1px solid var(--line);padding:22px 0 40px;color:var(--mute);fo
 .empty{min-height:80vh;display:flex;flex-direction:column;justify-content:center;padding-top:48px;padding-bottom:48px}
 .lede{font-size:18px;max-width:620px;margin:22px 0 0;line-height:1.5}
 .mute{color:var(--mute)}
-.try{max-width:640px;margin-top:28px;padding:16px;background:var(--panel);border:1px solid var(--line);border-radius:4px}
-.try .ask{font-family:var(--serif);font-size:24px;line-height:1.25;margin:8px 0 4px}
+.plan{max-width:560px;margin-top:26px;display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+.plan label{display:grid;gap:4px;font-size:12px;color:var(--mute);font-variant-caps:all-small-caps;letter-spacing:.08em;grid-column:span 2}
+.plan label.wide{grid-column:span 3}
+.plan label.full{grid-column:1/-1}
+.plan input{font:inherit;font-size:16px;font-variant-caps:normal;letter-spacing:0;color:var(--ink);background:rgba(20,17,15,.85);border:1px solid var(--line);border-radius:4px;padding:10px 12px;width:100%;box-sizing:border-box}
+.plan input:focus{outline:2px solid var(--blue);outline-offset:1px;border-color:transparent}
+.plan .go{grid-column:1/-1;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.plan .go .btn.main{font-size:16px;padding:12px 18px}
+.plan .msg{grid-column:1/-1;margin:0;color:var(--mute);font-size:14px;min-height:1.4em}
+.plan .msg b{color:var(--ink);font-weight:500}
+.steps{list-style:none;padding:0;margin:26px 0 0;display:grid;gap:6px;font-size:16px}
+.steps li{display:flex;gap:10px;align-items:baseline}
+.steps li:before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:var(--blue);transform:translateY(-2px)}
+.steps b{font-weight:500}
+.proof{margin:18px 0 0;font-size:13px;color:var(--mute)}
+.proof a{color:var(--blue2)}
+@media(max-width:759px){.plan label,.plan label.wide{grid-column:span 3}}
 .samples{max-width:640px;margin-top:36px}
 .samples a{display:grid;gap:4px;padding:14px 0;border-top:1px solid var(--line);color:var(--ink);text-decoration:none}
 .samples a:hover .city,.samples a:focus-visible .city{color:var(--blue)}
@@ -136,7 +151,7 @@ footer{border-top:1px solid var(--line);padding:22px 0 40px;color:var(--mute);fo
 .beat.seen>.in{opacity:1;transform:none}
 .beats>.beat:first-child>.in{opacity:1;transform:none;transition:none}
 @media(prefers-reduced-motion:reduce){.beat>.in{opacity:1;transform:none;transition:none}}
-.beat h1{font-size:clamp(64px,8vw,116px)}
+.beat h1{font-size:clamp(60px,6.5vw,100px)}
 .beat h2{font-size:clamp(46px,5vw,76px);margin-bottom:8px}
 .beat .when{font-family:var(--serif);font-size:clamp(76px,8vw,124px);line-height:.85;font-variant-numeric:tabular-nums}
 .beat .meta{margin:12px 0 18px}
@@ -168,6 +183,8 @@ footer{border-top:1px solid var(--line);padding:22px 0 40px;color:var(--mute);fo
   .land .hud{top:42px;left:16px;right:16px;align-items:flex-start}.land .cells{gap:16px;padding-top:6px}.land .cell{text-align:left}.land .cell b{font-size:16px}.land .coord{display:none}
   .land .band{display:none}
   .beat{align-items:flex-end;padding:110px 16px 32px}
+  .beat.orbit{padding-top:52vh}
+  .beat.orbit>.in,.beat.out>.in{background:linear-gradient(rgba(20,17,15,0),rgba(20,17,15,.94) 48px);padding:48px 0 8px;margin:0 -16px;padding-left:16px;padding-right:16px}
   .beat.stop>.in,.beat.dive>.in{background:rgba(27,24,21,.94);border:1px solid var(--line);border-radius:6px;padding:16px}
   .beat .when{font-size:56px}.beat img{aspect-ratio:16/9;max-height:160px}.beat q,.beat .ask{font-size:24px}.beat .name{font-size:18px}
   .mk .nm{display:none}.mk.now .nm{display:block}}
@@ -222,16 +239,34 @@ function readHash() {
   return { t: p.get("t"), d: +p.get("d") || 1, today: p.get("today") === "1" };
 }
 
-function tryBox() {
-  const ask = SAMPLES[0].q;
-  return el("div", { class: "try" },
-    el("div", { class: "caps mute" }, "Try it: send this"),
-    el("p", { class: "ask" }, ask),
-    el("div", { class: "btns" },
-      el("a", { class: "btn main", href: AGENT }, "Chat with the agent on ASI:One"),
-      el("button", { class: "btn", onclick: e => navigator.clipboard.writeText(ask).then(() => { e.target.textContent = "Copied"; }) }, "Copy the prompt")),
-    el("p", { class: "trust" }, "Opens in a new tab. ASI:One asks for a free sign-in."));
+// The visitor types their own trip here; the page builds the message, copies it and opens the agent.
+const AGENTVERSE = "https://agentverse.ai/agents/details/agent1qg9wun9kkzjxlrlayvejvjsszz36rqahnaxpdxzgad3x8r8psqt3vrfy66c/profile";
+function planBox() {
+  const field = (name, label, hint, cls = "") => el("label", { class: cls }, label, el("input", { name, placeholder: hint, autocomplete: "off" }));
+  const msg = el("p", { class: "msg", "aria-live": "polite" });
+  const form = el("form", { class: "plan" },
+    field("where", "Where", "Lisbon", "wide"), field("days", "Days", "4", "wide"),
+    field("who", "Who's going", "2 adults"), field("when", "From", "12 Jan"), field("budget", "Budget", "$1200 in total"),
+    field("love", "What you love, what to avoid", "food, no crowds", "full"),
+    el("div", { class: "go" }, el("button", { class: "btn main", type: "submit" }, "Plan my trip ↗"), el("a", { href: SAMPLES[0].h, onclick: () => scrollTo(0, 0) }, "or see a sample plan")),
+    msg);
+  form.onsubmit = e => {
+    e.preventDefault();
+    const v = k => form.elements[k].value.trim();
+    if (!v("where")) { msg.textContent = "Where are you going?"; form.elements.where.focus(); return; }
+    const days = v("days") ? (/^\d+$/.test(v("days")) ? `${v("days")} days` : v("days")) : "";
+    const text = [`${days ? days + " in " : ""}${v("where")}${v("when") ? " from " + v("when") : ""}`, v("who"), v("budget") && (/total|everything|each|per|day/i.test(v("budget")) ? v("budget") : v("budget") + " for everything"), v("love")].filter(Boolean).join(", ");
+    open(AGENT, "_blank", "noopener");
+    const done = () => msg.replaceChildren(el("b", {}, "Copied. "), "Paste it into the chat that just opened and press send. ASI:One asks for a free sign-in the first time.");
+    navigator.clipboard ? navigator.clipboard.writeText(text).then(done, () => msg.replaceChildren("Send this in the chat: ", el("b", {}, text))) : msg.replaceChildren("Send this in the chat: ", el("b", {}, text));
+  };
+  return form;
 }
+const steps = () => el("ul", { class: "steps" },
+  el("li", {}, el("span", {}, el("b", {}, "Tell it your trip"), " in the box above, or in your own words.")),
+  el("li", {}, el("span", {}, el("b", {}, "Get a timed day-by-day plan"), " in seconds, with tourist traps swapped out.")),
+  el("li", {}, el("span", {}, el("b", {}, "Open the plan here"), " to share it or follow it on the day.")));
+const proof = () => el("p", { class: "proof" }, "A live agent: ", el("a", { href: AGENTVERSE, target: "_blank", rel: "noopener" }, "see it on Agentverse"), ". Replies in 5 to 9 seconds in our tests. Every stop is quoted from Wikivoyage.");
 
 function sampleList() {
   return el("section", { class: "samples" },
@@ -246,7 +281,7 @@ function emptyPage(message) {
   app.replaceChildren(el("div", { class: "wrap empty" },
     el("h1", {}, "Skip the Traps", el("em", {}, "Trip plans that skip the tourist traps.")),
     el("p", { class: "lede" }, message || "Say where you are going, for how many days, with whom and on what budget. You get a timed day-by-day plan, and every stop is quoted from Wikivoyage, written by travellers."),
-    message ? null : tryBox(),
+    message ? null : planBox(),
     sampleList()));
 }
 
@@ -278,20 +313,18 @@ async function landing() {
   const add = (kind, j, ...kids) => { const node = el("section", { class: `beat ${kind}` }, el("div", { class: "in" }, ...kids)); beats.push({ node, kind, j }); };
   add("orbit", 0,
     el("h1", {}, "Skip the Traps", el("em", {}, "Trip plans that skip the tourist traps.")),
-    el("p", { class: "lede" }, "Say where you are going, for how many days, with whom and on what budget. You get a timed day-by-day plan, and every stop is quoted from Wikivoyage, written by travellers."),
-    el("div", { class: "btns" }, el("a", { class: "btn main", href: AGENT }, "Plan my trip on ASI:One"), el("a", { class: "btn", href: SAMPLES[0].h, onclick: () => scrollTo(0, 0) }, "See a sample plan")),
-    el("p", { class: "hint" }, "Scroll to dive into a real plan for Lisbon ↓"));
+    planBox(), steps(), proof(),
+    el("p", { class: "hint" }, "Scroll to walk a real plan for Lisbon ↓"));
   add("dive", -1,
     el("div", { class: "caps mute" }, "The message that made this plan"),
     el("p", { class: "ask" }, "\u201c" + SAMPLES[0].q + "\u201d"),
-    el("p", { class: "read" }, `${plural(lis.d, "day")} and ${plural(lis.days.reduce((n, d) => n + d.s.length, 0), "stop")}. Day 1 has ${stops.length}. Keep scrolling to walk it.`));
+    el("p", { class: "read" }, `Day 1 has ${stops.length} stops. Keep scrolling.`));
   stops.forEach((x, j) => add("stop", j,
     el("div", { class: "when" }, clock(x.t)),
-    el("div", { class: "caps mute meta" }, `${x.w} · here until ${clock(x.l)}${x.mv ? ` · ${x.mv[0].toLowerCase()} ${x.mv[1]} km from the last stop, about ${x.mv[2]} min` : ""}`),
+    el("div", { class: "caps mute meta" }, x.w),
     x.im ? el("img", { src: filePath(x.im, 900), alt: "", decoding: "async" }) : null,
     el("div", { class: "name" }, x.n, x.b ? el("span", { class: "tag" }, x.b) : null),
-    el("q", {}, x.q),
-    el("div", { class: "read" }, "From Wikivoyage, written by travellers")));
+    el("q", {}, x.q)));
   if (swap) add("trap", stops.length - 1,
     el("div", { class: "caps mute" }, "The trap it skipped"),
     el("div", { class: "swap" },
@@ -299,8 +332,7 @@ async function landing() {
       el("div", { class: "go" }, el("div", { class: "label caps" }, "Go instead"), el("div", { class: "n" }, swap.go.n), el("q", {}, swap.go.q))));
   add("out", 0,
     el("h2", {}, "Your trip next."),
-    el("p", { class: "lede" }, "Plan your own in ASI:One with a free sign-in, or open a sample plan with no account."),
-    tryBox(), sampleList());
+    planBox(), sampleList());
 
   const cell = (label, value) => { const b = el("b", {}, value); return [el("div", { class: "cell" }, el("small", {}, label), b), b]; };
   const [cDay, vDay] = cell("Day", "1"), [cTime, vTime] = cell("Time", clock(stops[0].t)), [cStop, vStop] = cell("Stop", `1 / ${stops.length}`), [cWalk, vWalk] = cell("Walked", "0.0 km");
@@ -337,7 +369,8 @@ async function landing() {
   const measure = () => {
     const maxV = document.documentElement.scrollHeight - innerHeight / 2;
     anchors = beats.map(b => { const r = b.node.getBoundingClientRect(); return Math.min(r.top + scrollY + r.height / 2, maxV); });
-    anchors[0] = Math.min(anchors[0], innerHeight / 2);
+    const r0 = beats[0].node.getBoundingClientRect();
+    anchors[0] = Math.max(innerHeight / 2, Math.min(r0.bottom + scrollY - innerHeight / 2, anchors[1] - innerHeight / 2));
   };
   measure();
   const ro = new ResizeObserver(measure); ro.observe(box); off.push(() => ro.disconnect());
