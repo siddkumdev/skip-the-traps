@@ -807,7 +807,7 @@ def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, 
                 continue
             if fits(p, slot):
                 used.add(p["name"])
-                stops.append((slot, dict(p, _at=at, _stay=stay)))
+                stops.append((slot, dict(p, _at=None if p.get("_far_m") else at, _stay=stay or p.get("_stay"))))
                 anchor = anchor or (p if p["kind"] in ("see", "do") else None)
             elif p["name"] in must_names:  # closed that day: the next free morning takes it
                 used.add(p["name"])
@@ -820,7 +820,7 @@ def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, 
         anchor = anchor or stops[0][1]
         if not relaxed and sum(w in ("Morning", "Afternoon") for w, _ in stops) < 2:  # a normal day has at least two sights
             stops += [("Afternoon", p) for p in [take(("see", "do"), anchor, daytime=True)] if p]
-        if not any(w == "Lunch" for w, _ in stops) and "Lunch" not in skipped:
+        if not any(w == "Lunch" for w, _ in stops):  # nobody skips lunch
             stops += [("Lunch", p) for p in [take(("eat",), anchor, slot="Lunch")] if p]
         if not any(w == "Evening" for w, _ in stops) and not (relaxed and "Evening" in skipped):
             stops += [("Evening", p) for p in [take(("drink", "eat"), anchor, slot="Evening")] if p]
@@ -890,7 +890,13 @@ def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, 
             or chosen("Evening", ("drink", "eat"), afternoon or morning, far_ok=True)
         stops = [("Morning", morning), ("Lunch", lunch), ("Afternoon", afternoon), ("Evening", evening)]
         plan.append([(when, p) for when, p in stops if p])
-    return plan
+    return [far_day(d) for d in plan]
+
+
+def far_day(stops):
+    """A must-see far from town (Machu Picchu) takes the whole day: the trip there, the visit, dinner back in town."""
+    site = next((p for w, p in stops if p.get("_far_m")), None)
+    return stops if not site else [("Morning", site)] + [(w, p) for w, p in stops if w in ("Evening", "Late")]
 
 
 PICK_PROMPT = """You plan the days of a trip from a travel guide's list of real places.
@@ -944,6 +950,12 @@ def matches(text, wish, words=()):
     own = [stem(w) for w in re.findall(r"[a-z]{4,}", wish.lower()) if w not in WISH_VERBS]
     return bool(own) and all(o in seen for o in own) \
         or any(stem(w) in seen for x in words for w in re.findall(r"[a-z]{4,}", x.lower()))
+
+
+def serves(place, diet):
+    """The guide says this place suits the diet (a vegan place also suits vegetarians)."""
+    text = f"{place['name']} {place['text']}"
+    return matches(text, diet) or plain(diet) == "vegetarian" and matches(text, "vegan")
 
 
 def met(wish, stops, words=()):
@@ -1518,13 +1530,13 @@ def schedule(stops, weekday=None, start=None):
             now += way[2] + SLACK
         if when == "Evening" and not dined:
             now, dined = max(now + FREE_TIME, EARLIEST["Evening"]), True
-        wanted = place.get("_at")
+        wanted = 9 * 60 + place["_far_m"] if not rows and place.get("_far_m") else place.get("_at")
         arrive = max(now, wanted if wanted and wanted >= 6 * 60 else EARLIEST[when])  # the AI's time; never before the last stop ends
         opening = next_open(place.get("hours"), weekday, arrive)
         arrive = opening if opening and opening > 0 else arrive  # wait for the guide's opening time, breaks included
         if 0 < arrive - now <= 45 and rows and when not in ("Evening", "Late"):
             rows[-1] = (*rows[-1][:1], rows[-1][1] + arrive - now, *rows[-1][2:])  # a short wait: stay a little longer
-        if rows and when in ("Morning", "Afternoon") and arrive > TOO_LATE[when]:
+        if rows and when in ("Morning", "Afternoon") and arrive > TOO_LATE[when] and "tips" not in place:  # must-sees stay
             now -= way[2] + SLACK if way else 0  # too late in the day for this sight after the travel: leave it out
             continue
         stay = place.get("_stay") or STAY_MINUTES[when]
@@ -1662,7 +1674,10 @@ def add_sites(names, cities):
             continue
         city = min(homes, key=lambda h: h[0])[1]
         lead = next(iter(sentences(clean(body.split("==")[0]))), f"{title}, from its own guide page.")
-        city[1].append({"kind": "see", "city": city[0], "area": city[0], "name": title, "text": lead, **here,
+        km, base = min(homes, key=lambda h: h[0])[0], next(({"lat": p["lat"], "lon": p["lon"]} for p in city[1] if p.get("lat") is not None))
+        way = leg(city[0], base, title, here, body) if km > 20 else None
+        city[1].append({**({"_far_m": way["m"], "_trip": f"About {way['km']} km from {city[0]}: {way['how'].lower()}, about "
+                                                    f"{hours_text(way['m'])} each way, so it takes the day. Bring lunch."} if way else {}),"kind": "see", "city": city[0], "area": city[0], "name": title, "text": lead, **here,
                         "wikidata": "", "image": "", "fame": FAMOUS + 1, "edited": "", "tier": None, "hours": "",
                         "price": "", "addr": "", "_stay": 360})
 
@@ -1685,9 +1700,9 @@ def pick_destination(request):
             best = max(fit, key=lambda t: (fit[t][0], fit[t][2]))
             good, known, avg = fit[best]
             why = f", which had {good} of {known} {'snowy' if wish == 'snow' else 'warm'} days on these dates in {daily[0]['year']}" if good else \
-                f", the warmest of them on these dates in {daily[0]['year']} (about {avg:.0f} °C)" if wish == "warm" else ""
+                f", the warmest of them on these dates in {daily[0]['year']}, about {avg:.0f} °C" if wish == "warm" else ""
     others = [n for n in names if plain(canon(n)) != plain(best)]
-    return best, f"you didn't name a place, so I chose {best}{why}" + (f" (also a good fit: {', '.join(others)})" if others else "")
+    return best, f"you didn't name a place, so I chose {best}{why}" + (f"; also a good fit: {', '.join(others)}" if others else "")
 
 
 def answer(text, earlier="", today=None, extra=None, started=None):
@@ -1816,8 +1831,8 @@ def answer(text, earlier="", today=None, extra=None, started=None):
     if None in shares or sum(shares) != days:
         shares = [days // len(cities) + (i < days % len(cities)) for i in range(len(cities))]
     if diet:  # meals only where the guide says the diet is served, when it names enough of them for one meal a day
-        suits = lambda p: any(matches(f"{p['name']} {p['text']}", d) or plain(d) == "vegetarian" and matches(p["text"], "vegan") for d in diet)
-        cities = [(n, [p for p in ps if p["kind"] != "eat" or suits(p)] if sum(p["kind"] == "eat" and suits(p) for p in ps) >= share else ps, t)
+        suits = lambda p: all(serves(p, d) for d in diet)
+        cities = [(n, [p for p in ps if p["kind"] != "eat" or suits(p)] if sum(p["kind"] == "eat" and suits(p) for p in ps) >= 2 * share else ps, t)
                   for (n, ps, t), share in zip(cities, shares)]
     add_sites([m for m in request["must_see"] if plain(m) not in {plain(c[0]) for c in cities}], cities)
     every_place = [p for _, places, _ in cities for p in places]
@@ -1825,7 +1840,7 @@ def answer(text, earlier="", today=None, extra=None, started=None):
     must, lost = find_must_sees([m for m in request["must_see"] if plain(m) not in planned], every_place)
     lost += [n for n in lost_cities if len(cities) > 1 or n != title]
     for p in must:
-        p["tips"] = []
+        p["tips"] = [p["_trip"]] if p.get("_trip") else []
         warning = next((s for s in sentences(p["text"]) if AVOID.search(s)), None)
         if warning:
             p["tips"].append(f"The guide warns: “{shorten(warning)}”")
@@ -1918,13 +1933,14 @@ def answer(text, earlier="", today=None, extra=None, started=None):
         start = b["tr"]["m"] + 8 * 60 + 30 if b["tr"] else arrive + 90 if arrive and b["n"] == 1 else None
         end = leave - 150 if leave and b["n"] == len(built) else None  # time to reach the airport or station
         rows = schedule(fit(b["stops"], start, end), b["dt"].weekday() if b["dt"] else None, start)
+        rows = [r for r in rows if end is None or r[1] <= end] or rows[:1]  # the AI's times can run later than the template
         day_texts.append(day_message(b["n"], b["dt"], b["c"], rows, b["area"], b["home"], b["tr"]))
         trip_days.append({**trip_day(b["n"], b["dt"], b["c"], rows, b["area"], b["home"]), **({"tr": b["tr"]} if b["tr"] else {}),
                           **({"rn": b["rain"]} if b.get("rain") else {}),
                           **({"ss": sunsets[b["n"]]} if b["n"] in sunsets else {}),
                           **({"wx": weather_by_day[b["n"]]} if b["n"] in weather_by_day else {})})
     meals = [p for b in built for w, p in b["stops"] if p["kind"] == "eat"]
-    unsure = [d for d in diet if not any(matches(f"{p['name']} {p['text']}", d) for p in meals)]
+    unsure = [d for d in diet if not all(serves(p, d) for p in meals)]
     facts = wait(late["facts"], 2) or {}
     cost = [c for c in (wait(j, 1) for j in late["cost"]) if c]
     out = (weather or {}).get("out") or {}

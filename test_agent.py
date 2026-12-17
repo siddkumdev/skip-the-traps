@@ -366,6 +366,11 @@ got = [(x["n"], x["w"], x["t"]) for x in night]
 assert got[0] == ("River Walk", "Morning", 600) and night[0]["l"] == 645 and got[1][:2] == ("Old Mill", "Morning"), got  # the AI's times and lengths
 assert ("Mario", "Evening", 1260) in got and ("Corner Bar", "Late", 1410) in got and A.clock(1530) == "1:30", got  # late dinner, a club after 23:00
 assert sum(x["w"] == "Lunch" for x in night) == 1, got  # a missing lunch is filled in
+A.call_models = shaper([{"id": "River Walk", "slot": "morning", "start": "10:00", "minutes": 60},
+                        {"id": "Mario", "slot": "lunch", "start": "12:30", "minutes": 60},
+                        {"id": "Corner Bar", "slot": "evening", "start": "20:00", "minutes": 120}])
+layover = answer(FULL, extra={"leave": 23 * 60})
+assert layover.trip["days"][0]["s"][-1]["l"] <= 23 * 60 - 150, layover.trip["days"][0]["s"]  # out in time for the flight
 answer(FULL + ", no crowds please")
 assert "Big Tower" not in prompts[-1] and "Old Mill" in prompts[-1]  # "no crowds": famous places never reach the AI
 A.call_models = lambda *a, **k: (None, "Groq: 429; ASI:One: TimeoutError")
@@ -613,4 +618,9 @@ base = ("Testville", [{"kind": "eat", "name": "Cafe", "lat": 10.0, "lon": 20.0}]
 A.add_sites(["Big Ruin"], [base])
 A.read_pages = saved
 assert base[1][-1]["name"] == "Big Ruin" and base[1][-1]["_stay"] == 360 and base[1][-1]["text"].startswith("Big Ruin is"), base[1][-1]
+site = {"kind": "see", "name": "Big Ruin", "text": "A ruin.", "lat": 10.6, "lon": 20.6, "_far_m": 120, "_stay": 360, "tips": []}
+day = A.far_day([("Morning", {"name": "Plaza", "kind": "see"}), ("Lunch", {"name": "Cafe", "kind": "eat"}), ("Afternoon", site), ("Evening", {"name": "Bar", "kind": "drink"})])
+assert [p["name"] for _, p in day] == ["Big Ruin", "Bar"], day
+assert A.schedule([("Morning", site)])[0][:2] == (11 * 60, 17 * 60)  # leaves at 9:00, two hours there, a six-hour visit
+assert A.serves({"name": "Green Bowl", "text": "Vegan dishes."}, "vegetarian") and not A.serves({"name": "Eel House", "text": "Grilled eel."}, "vegan")
 print("all checks passed")
