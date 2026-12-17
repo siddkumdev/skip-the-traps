@@ -1660,7 +1660,8 @@ def answer(text, earlier="", today=None, extra=None, started=None):
         return Reply([f"The guide for {title} has too few places for a plan I would trust.\n"
                       f"Try a bigger city nearby, or read what it does have: {guide_link(title)}"], note=note)
 
-    lost_cities = [n for n, _ in request.get("cities") or [] if plain(n) not in {plain(c[0]) for c in cities}]
+    swapped = {plain(a) for a, _ in ((weather or {}).get("out") or {}).get("swaps", [])}  # left out for the weather, not missing
+    lost_cities = [n for n, _ in request.get("cities") or [] if plain(n) not in {plain(c[0]) for c in cities} | swapped]
     ai_days = {plain(n): d for n, d in request.get("cities") or [] if d}
     shares = [ai_days.get(plain(n)) for n, _, _ in cities]
     if None in shares or sum(shares) != days:
@@ -1961,7 +1962,7 @@ def stop_rows(d, quiet=False):
     items, tr = [], d.get("tr")
     sky = ([f"Sunset about {clock(d['ss'])}"] if d.get("ss") else []) + \
         ([f"same day last year: about {d['wx'][0]} °C" + (f", {d['wx'][1]} cm of snow on the ground" if d["wx"][1] else "")
-          + (f", {d['wx'][2]} mm of rain" if d["wx"][2] >= 1 else ", dry")] if d.get("wx") else [])
+          + (f", {d['wx'][2]} mm of rain or snow" if d["wx"][2] >= 1 else ", dry")] if d.get("wx") else [])
     if sky:
         items.append({"children": [{"type": "text", "value": " · ".join(sky), "style": "muted"}]})
     if tr:

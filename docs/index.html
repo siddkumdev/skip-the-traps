@@ -542,7 +542,7 @@ function render(forceToday) {
 
   app.replaceChildren(hero, el("div", { class: "wrap layout" }, main, side),
     el("footer", {}, el("div", { class: "wrap" },
-      el("p", {}, "Places, quotes, hours and prices: ", t.src.map((n, i) => [i ? ", " : "", el("a", { href: "https://en.wikivoyage.org/wiki/" + encodeURIComponent(n.replace(/ /g, "_")) }, n)]), " on Wikivoyage, CC BY-SA. Photos: Wikimedia Commons. Map: © OpenStreetMap contributors. Weather: Open-Meteo."),
+      el("p", {}, "Places, quotes, hours and prices: ", t.src.map((n, i) => [i ? ", " : "", el("a", { href: "https://en.wikivoyage.org/wiki/" + encodeURIComponent(n.replace(/ /g, "_")) }, n)]), " on Wikivoyage, CC BY-SA. Photos: Wikimedia Commons. Map: © OpenStreetMap contributors. Weather: Open-Meteo.", t.cr && t.cr.filter(c => c !== "Open-Meteo").length ? " Also: " + t.cr.filter(c => c !== "Open-Meteo").join(", ") + "." : ""),
       el("p", {}, "Made by ", el("a", { href: AGENT }, "Skip the Traps"), " on ASI:One. Check opening hours before you go. ",
         t.st ? el("a", { href: "#", onclick: e => { e.preventDefault(); const p = new URLSearchParams(location.hash.slice(1)); p.set("today", "1"); location.hash = p.toString(); } }, "Preview today mode") : null))));
   buildMap();
@@ -582,6 +582,8 @@ function showDay(n) {
   const body = el("div", { role: "tabpanel" },
     el("div", { class: "dayhead" }, el("h2", {}, `Day ${n}${day.dt ? ", " + fmtDate(day.dt, { weekday: "long", day: "numeric", month: "long" }) : ""}`), el("span", { class: "label caps" }, day.c)),
     ribbon(day));
+  const sky = [day.ss ? `Sunset about ${clock(day.ss)}` : "", day.wx ? `same day in ${trip.wy}: about ${day.wx[0]} °C` + (day.wx[1] ? `, ${day.wx[1]} cm of snow on the ground` : "") + (day.wx[2] >= 1 ? `, ${day.wx[2]} mm of rain or snow` : ", dry") : ""].filter(Boolean);
+  if (sky.length) body.append(el("p", { class: "read caps" }, sky.join(" · ")));
   if (day.tr) body.append(el("div", { class: "leg" }, `✈ Travel ${day.tr.f} → ${day.tr.t} · about ${day.tr.km.toLocaleString("en")} km · ${day.tr.how}, about ${hours(day.tr.m)} door to door. `,
     day.tr.q ? `The guide: “${day.tr.q}” ` : "", el("a", { href: day.tr.url }, "Compare trains, buses and flights")));
   day.s.forEach((s, i) => {
@@ -617,7 +619,7 @@ function stopCard(s, i, day) {
       el("div", { class: "name" }, s.n, tag),
       el("div", { class: "read caps" }, read.join(" · ")),
       s.h ? el("div", { class: "read" }, "Hours (guide): " + s.h) : null,
-      el("div", { class: "read" }, s.p ? "Price (guide): " + s.p : "No price in the guide"),
+      el("div", { class: "read" }, (s.p ? "Price (guide): " + s.p : "No price in the guide") + (s.pv ? ` · about ${s.pv.toLocaleString("en")} Wikipedia views in 30 days` : "")),
       trip.qu && s.qe ? el("div", { class: "read" }, el("span", { class: "tag caps" }, "quiet"), s.qe === s.q ? " The guide says so above." : ` The guide: “${s.qe}”`) : null,
       (s.tp || []).map(x => el("p", { class: "tip" }, x))),
     el("div", { class: "pic", "data-wd": s.wd || "", "data-im": s.im || "", "data-k": s.k, "data-la": s.la, "data-lo": s.lo, "data-n": s.n }));
@@ -720,7 +722,16 @@ function staySection() {
 }
 
 function beforeSection() {
-  return el("section", {}, el("h2", {}, "Before you go"), el("div", { id: "weather" }),
+  const t = trip, a = (href, text) => el("a", { href }, text), tier = { budget: "budget", midrange: "mid-range", luxury: "luxury" };
+  const facts = [
+    t.visa ? el("p", { class: "read" }, `Visa on a ${t.visa.p} passport: ${t.visa.t}${t.visa.d ? `, up to ${t.visa.d} days` : ""}. `,
+      t.visa.u ? a(t.visa.u, "Official site") : null, " From Can I enter; check the official site before you book.") : null,
+    t.adv ? el("p", { class: "read" }, t.adv.t + " ", a(t.adv.u, "Read the advice")) : null,
+    ...(t.hol || []).map(([d, n]) => el("p", { class: "read" }, `${fmtDate(d, { weekday: "short", day: "numeric", month: "short" })} is ${n}, a public holiday: expect crowds, and check opening hours.`)),
+    ...(t.cost || []).map(c => el("p", { class: "read" }, `Typical daily spend in ${c.c}: ` + Object.keys(tier).filter(k => c.ti[k]).map(k => `${tier[k]} USD ${c.ti[k][0]}–${c.ti[k][1]}`).join(", ")
+      + (c.pass ? `. Transit day pass about USD ${c.pass}` : "") + (c.tip ? `. Tipping: ${c.tip}` : "") + (c.best ? ` Best months: ${c.best.replace(/\.+$/, "")}.` : " "), " ", a(c.u, "TieredTravel"), " (CC BY 4.0)")),
+    ...(t.ski || []).map(r => el("p", { class: "read" }, `Skiing near ${r.c}: ${r.n}, about ${r.km} km away. `, a(r.u, "Snow and runs"), " (Data: Veabird)"))].filter(Boolean);
+  return el("section", {}, el("h2", {}, "Before you go"), ...facts, el("div", { id: "weather" }),
     el("div", { class: "btns" },
       trip.st ? el("button", { class: "btn", onclick: () => calendar(null) }, "Add the whole trip to calendar") : null,
       el("a", { class: "btn", href: "https://wa.me/?text=" + encodeURIComponent(`${trip.d} days in ${trip.ti}, minus the traps: ${location.href}`) }, "Share the plan on WhatsApp"),
