@@ -59,6 +59,16 @@ AVOID = re.compile(TRAP.pattern + r"|tour (?:groups|bus)|\bpolice\b|pointless|no
                    r"(?:order|turn)\w* (?:people|visitors|tourists) away", re.I)
 CROWDED = re.compile(r"food court|\bcrowd(?:s|ed)\b|\bbusy\b|\bqueues?\b|long lines?|\bpacked\b|tourist magnet|"
                      r"\bmost (?:popular|visited)\b", re.I)
+# A dessert or coffee stop is no lunch or dinner unless the guide also mentions real meals there.
+SNACK = re.compile(r"gelat|ice[- ]?cream|dessert|\bsweets\b|pastr(?:y|ies)|\bcakes?\b|bakery|patisserie|\bcoffee\b|\bcaf[eé]\b|"
+                   r"chocolate|doughnut|donut|cr[eê]pe|waffle|parfait|\bsweet shop|confection", re.I)
+MEAL = re.compile(r"lunch|dinner|\bmeals?\b|\bmenu\b|noodle|ramen|sushi|curry|cuisine|\bset\b|course|grill|"
+                  r"burger|pizza|pasta|\brice\b|soup|seafood|steak|tapas|sandwich", re.I)
+snack_only = lambda p: bool(SNACK.search(p["text"])) and not MEAL.search(p["text"])
+# Listings with no price heading still say when they cost a lot; a tight budget skips those.
+PRICEY = re.compile(r"michelin|pricey|expensive|upscale|high[- ]end|splurge|luxur|\bfine dining\b|not cheap|on the dear side", re.I)
+QUIET = re.compile(r"\bquiet|peaceful|tranquil|\bcalm\b|serene|secluded|uncrowded|less crowded|not crowded|few(?:er)? (?:tourists|visitors|people)|"
+                   r"off the beaten|hidden gem|away from the (?:crowds|tourist)", re.I)
 LOCAL = re.compile(
     r"(?:popular|favou?rite|loved|crowded|full|frequented|visited)[^.]{0,25}\blocals\b|"
     r"locals['’]? favou?rite|local favou?rite|where (?:the )?locals|off the beaten|hidden gem|"
@@ -726,7 +736,7 @@ def allowed(places, avoid=(), must=(), tiers=TIERS):
     unwanted = re.compile("|".join(rf"\b{re.escape(w.lower())}" for w in avoid if not re.search(r"crowd|trap|tourist", w, re.I)) or "(?!)", re.I)
     places = [p for p in places if p["name"] in must_names or not (AVOID.search(p["text"]) or unwanted.search(p["text"]))]
     return [p for p in places if p["kind"] not in ("eat", "drink") or p["tier"] in tiers
-            or not p["tier"] and ("Splurge" in tiers or not re.search(r"michelin", p["text"], re.I))]
+            or not p["tier"] and ("Splurge" in tiers or not PRICEY.search(p["text"]))]
 
 
 def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, start=None, ai=(), relaxed=False, reach=6):
@@ -747,7 +757,8 @@ def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, 
         if p["kind"] in kinds and p["name"] in ok \
                 and not (weekday is not None and closed_on(p["hours"], weekday)) and not opens_too_late(p, slot, weekday) \
                 and not (quiet and p["name"] not in must_names and CROWDED.search(p["text"]) and not LOCAL.search(p["text"])) \
-                and not (daytime and NIGHT_ONLY.search(p["text"])) and not (anchor and not far_ok and distance_km(p, anchor) >= reach):
+                and not (daytime and NIGHT_ONLY.search(p["text"])) and not (anchor and not far_ok and distance_km(p, anchor) >= reach) \
+                and not (slot in ("Lunch", "Evening") and p["kind"] == "eat" and snack_only(p)):
             used.add(p["name"])
             return p
         if p["name"] in must_names:  # a must-see the AI put on a day it is closed: the next free morning takes it
@@ -760,7 +771,8 @@ def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, 
                    and not (weekday is not None and closed_on(p["hours"], weekday))
                    and not opens_too_late(p, slot, weekday)
                    and not (quiet and CROWDED.search(p["text"]) and not LOCAL.search(p["text"]))
-                   and not (daytime and NIGHT_ONLY.search(p["text"]))]
+                   and not (daytime and NIGHT_ONLY.search(p["text"]))
+                   and not (slot in ("Lunch", "Evening") and p["kind"] == "eat" and snack_only(p))]
         if quiet:  # "no crowds": well-known places only when nothing else is left
             options = [p for p in options if p["fame"] < WELL_KNOWN] or options
         if hub:  # start the day where there is more to do nearby, not at a lone sight out of town
@@ -1239,7 +1251,7 @@ def day_message(number, day_date, city, rows, area, home, travel=None):
     for arrive, leave, when, place, way in rows:
         if when == "Evening" and previous_leave is not None:  # a late arrival can leave only dinner
             free = arrive - way[2] - SLACK - previous_leave if way else arrive - previous_leave
-            out.append(f"**{clock(previous_leave)} · Free time**, about {round(free / 30) / 2:g} h. "
+            out.append(f"**{clock(previous_leave)}–{clock(previous_leave + free)} · Free time**, about {round(free / 30) / 2:g} h. "
                        "Rest, wander, or catch up if you are running late.")
         if way:
             out.append(f"↓ {way[0]}, {way[1]:.1f} km, about {way[2]} min · "
@@ -1482,7 +1494,7 @@ def answer(text, earlier="", today=None, extra=None, started=None):
         "v": 1, "ti": title, "d": day, "pp": request["people"], "k": bool(request["kids"]),
         "st": request["start"].isoformat() if request["start"] else "",
         "bu": f"{request['currency']} {request['budget']:,.0f} for the {request['covers']}" if request["budget"] else "",
-        "as": assumed, "gk": times, "nf": lost, "wi": [{k: v for k, v in i.items() if k != "place"} for i in ideas.values()], "ban": banner(pages[title]), "mo": money_line, "days": trip_days, "sw": swaps[:3],
+        "as": assumed, "gk": times, "nf": lost, "wi": [{k: v for k, v in i.items() if k != "place"} for i in ideas.values()], "ban": banner(pages[title]), "mo": money_line, "qu": bool(request.get("quiet")), "days": trip_days, "sw": swaps[:3],
         "sk": [s.replace("**", "") for s in skips[:4]], "src": [n for n, _, _ in cities],
         "stay": [{"c": n, "a": a, "ex": {"n": e["name"], "q": reason(e)} if e else None,
                   "links": stay_links(a, n, {**request, "days": days}, cap)} for n, a, e in homes]})
@@ -1543,7 +1555,8 @@ def trip_day(number, day_date, city, rows, area, home):
                                              else {"la": round(place["lat"], 5), "lo": round(place["lon"], 5)}),
                       "h": place["hours"], "p": place["price"], "e": place.get("edited", ""),
                       "wd": place.get("wikidata", ""), "im": place.get("image", ""),
-                      "mv": [way[0], round(way[1], 1), way[2]] if way else 0, "tp": place.get("tips", [])})
+                      "mv": [way[0], round(way[1], 1), way[2]] if way else 0, "tp": place.get("tips", []),
+                      **({"qe": shorten(next(x for x in sentences(place["text"]) if QUIET.search(x)))} if QUIET.search(place["text"]) else {})})
     back = move(rows[-1][3], home)
     return {"n": number, "dt": day_date.isoformat() if day_date else "", "c": city, "s": stops, "fr": free,
             "home": {"a": area, "la": round(home["lat"], 5), "lo": round(home["lon"], 5), "mv": [back[0], round(back[1], 1), back[2]]}}
@@ -1605,7 +1618,7 @@ def day_maps(d):
     return "https://www.google.com/maps/dir/" + "/".join(points) + "/"
 
 
-def stop_rows(d):
+def stop_rows(d, quiet=False):
     """Card list rows for one day: time and name, the guide's words, then when to leave and how to get on."""
     items, tr = [], d.get("tr")
     if tr:
@@ -1617,7 +1630,7 @@ def stop_rows(d):
     for i, x in enumerate(d["s"]):
         meal = {"Lunch": "Lunch: ", "Evening": "Dinner: "}.get(x["w"], "")
         if x["w"] == "Evening" and d["fr"]:
-            items.append({"children": [{"type": "text", "value": f"{clock(d['fr']['at'])} · Free time, about "
+            items.append({"children": [{"type": "text", "value": f"{clock(d['fr']['at'])}–{clock(d['fr']['at'] + d['fr']['m'])} · Free time, about "
                                         f"{round(d['fr']['m'] / 30) / 2:g} h. Rest, wander, or catch up.", "style": "muted"}]})
         after = d["s"][i + 1]["mv"] if i + 1 < len(d["s"]) else d["home"]["mv"]
         onward = f"{after[0].lower().replace('public transport or taxi', 'transit or taxi')} {after[2]} min"
@@ -1627,6 +1640,9 @@ def stop_rows(d):
         children.append({"type": "text", "value": f"“{x['q']}”"})
         if x["b"]:
             children.append({"type": "badge", "label": x["b"].capitalize(), "variant": "info"})
+        if quiet and x.get("qe"):
+            children.append({"type": "text", "value": f"Quiet, the guide says: “{x['qe']}”" if x["qe"] != x["q"] else "Quiet, in the guide's words above.", "style": "muted"})
+        children.append({"type": "text", "value": f"Price (guide): {x['p']}" if x["p"] else "No price in the guide", "style": "muted"})
         children.append({"type": "text", "value": f"Leave {clock(x['l'])} · then {onward}", "style": "muted"})
         items.append({"children": children})
     return items
@@ -1649,6 +1665,8 @@ def trip_card(trip, page):
         badges = [{"type": "badge", "label": f"Skip: {pair['skip']['n']}", "variant": "warning"}]
         badges += [{"type": "badge", "label": f"Go: {pair['go']['n']}", "variant": "info"}] if pair["go"] else []
         children.append({"type": "group", "direction": "row", "gap": 8, "children": badges})
+    if trip.get("mo"):
+        children.append({"type": "text", "value": "Money: " + trip["mo"] + " Each stop shows the price the guide lists, in local money.", "style": "muted"})
     if trip["as"]:
         children.append({"type": "text", "value": "I assumed: " + "; ".join(trip["as"]) + ".", "style": "muted"})
     if trip.get("gk"):
@@ -1663,7 +1681,7 @@ def trip_card(trip, page):
     for d in trip["days"]:
         route = (f"From {d['tr']['f']} · " if d.get("tr") else "") + " → ".join(x["n"] for x in d["s"] if x["w"] != "Evening")
         item = {"label": f"{day_title(d)} · {d['c']}", "subtitle": route, "default_open": d["n"] == 1,
-                "children": [{"type": "list", "items": stop_rows(d)},
+                "children": [{"type": "list", "items": stop_rows(d, trip.get("qu"))},
                              {"type": "group", "direction": "row", "gap": 8, "children": [
                                  {"type": "button", "label": "Open day in Maps",
                                   "action": {"selection": {"action": "maps", "day": d["n"]}, "redirect": day_maps(d)}},

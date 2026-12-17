@@ -528,4 +528,14 @@ new, dropped = A.shift_day(day, 1, 300)
 assert dropped == "C" and [x["n"] for x in new["s"]] == ["A", "B", "D"], new
 assert A.unpack(A.pack({"a": "Lisboa ç", "b": [1, 2]})) == {"a": "Lisboa ç", "b": [1, 2]}
 assert A.depth({"root": {"children": [{"items": [{"children": [{"type": "text"}]}]}]}}) == 5
+# v6: no gelato for lunch, untiered "pricey" places skipped on a budget, quiet evidence in the guide's words.
+gel = {"kind": "eat", "text": "Popular for its gelato ice cream.", "tier": None, "name": "G"}
+assert A.snack_only(gel) and not A.snack_only({"text": "A cafe serving lunch sets and coffee."})
+pricey = {"kind": "eat", "text": "Good food but pricey.", "tier": None, "name": "P"}
+assert A.allowed([pricey], tiers=A.TIERS[:1]) == [] and A.allowed([pricey]) == [pricey]
+assert A.QUIET.search("A quiet, peaceful temple") and not A.QUIET.search("A busy square")
+row = A.stop_rows({"n": 1, "fr": None, "home": {"mv": ["Walk", 1, 10]}, "s": [{"t": 540, "l": 600, "w": "Morning", "n": "T", "q": "Q",
+    "qe": "A quiet temple.", "b": "", "im": "", "k": "see", "p": "", "mv": 0}]}, quiet=True)
+texts = [c.get("value", "") for c in row[0]["children"]]
+assert "No price in the guide" in texts and any("Quiet, the guide says" in x for x in texts), texts
 print("all checks passed")

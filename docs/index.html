@@ -582,7 +582,7 @@ function showDay(n) {
   if (day.tr) body.append(el("div", { class: "leg" }, `✈ Travel ${day.tr.f} → ${day.tr.t} · about ${day.tr.km.toLocaleString("en")} km · ${day.tr.how}, about ${hours(day.tr.m)} door to door. `,
     day.tr.q ? `The guide: “${day.tr.q}” ` : "", el("a", { href: day.tr.url }, "Compare trains, buses and flights")));
   day.s.forEach((s, i) => {
-    if (s.w === "Evening" && day.fr) body.append(el("div", { class: "freerow" }, el("span", { class: "caps" }, `${clock(day.fr.at)} · free time, about ${hours(day.fr.m)}`), " Rest, wander, or catch up if you are running late."));
+    if (s.w === "Evening" && day.fr) body.append(el("div", { class: "freerow" }, el("span", { class: "caps" }, `${clock(day.fr.at)}–${clock(day.fr.at + day.fr.m)} · free time, about ${hours(day.fr.m)}`), " Rest, wander, or catch up if you are running late."));
     if (s.mv) body.append(el("div", { class: "leg" }, `↓ ${s.mv[0]} · ${s.mv[1]} km · about ${s.mv[2]} min · `, el("a", { href: dirs(day.s[i - 1], s, s.mv[0]) }, "Directions")));
     body.append(stopCard(s, i, day));
   });
@@ -614,7 +614,8 @@ function stopCard(s, i, day) {
       el("div", { class: "name" }, s.n, tag),
       el("div", { class: "read caps" }, read.join(" · ")),
       s.h ? el("div", { class: "read" }, "Hours (guide): " + s.h) : null,
-      s.p ? el("div", { class: "read" }, "Price (guide): " + s.p) : null,
+      el("div", { class: "read" }, s.p ? "Price (guide): " + s.p : "No price in the guide"),
+      trip.qu && s.qe ? el("div", { class: "read" }, el("span", { class: "tag caps" }, "quiet"), s.qe === s.q ? " The guide says so above." : ` The guide: “${s.qe}”`) : null,
       (s.tp || []).map(x => el("p", { class: "tip" }, x))),
     el("div", { class: "pic", "data-wd": s.wd || "", "data-im": s.im || "", "data-k": s.k, "data-la": s.la, "data-lo": s.lo, "data-n": s.n }));
 }
@@ -709,7 +710,10 @@ function staySection() {
     s.ex ? el("p", { class: "read" }, `The guide's nearest pick: ${s.ex.n}, “${s.ex.q}”`) : null,
     el("div", { class: "btns" }, el("a", { class: "btn main", href: s.links[0] }, "Search Airbnb"), el("a", { class: "btn", href: s.links[1] }, "Search Booking.com")),
     el("p", { class: "read" }, "You choose the place. Where you sleep is personal, so this is a search with your dates and budget, not a booking."))),
-    el("p", {}, el("span", { class: "label caps" }, "Money · "), trip.mo));
+    el("p", {}, el("span", { class: "label caps" }, "Money · "), trip.mo),
+    el("div", { class: "prices" }, trip.days.map(d => el("p", { class: "read" }, el("b", {}, `Day ${d.n}: `),
+      d.s.map(x => `${x.n}: ${x.p || "no price in the guide"}`).join(" · ")))),
+    el("p", { class: "read" }, "Prices are as the guide lists them, in local money. Some are out of date, so check on the day."));
 }
 
 function beforeSection() {
