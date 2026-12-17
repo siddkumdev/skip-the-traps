@@ -219,7 +219,7 @@ function el(tag, attrs, ...kids) {
   for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) node.append(kid.nodeType ? kid : String(kid));
   return node;
 }
-const clock = m => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
+const clock = m => `${Math.floor(m / 60) % 24}:${String(m % 60).padStart(2, "0")}`;
 const hours = m => `${Math.round(m / 30) / 2} h`;
 const filePath = (name, w) => `https://en.wikivoyage.org/wiki/Special:FilePath/${encodeURIComponent(name.replace(/ /g, "_"))}?width=${w}`;
 const fmtDate = (iso, opts) => new Date(iso + "T12:00:00").toLocaleDateString("en-GB", opts || { weekday: "short", day: "numeric", month: "short" });
@@ -269,7 +269,7 @@ const steps = () => el("ul", { class: "steps" },
   el("li", {}, el("span", {}, el("b", {}, "Tell it your trip"), " in the box above, or in your own words.")),
   el("li", {}, el("span", {}, el("b", {}, "Get a timed day-by-day plan"), " in seconds, with tourist traps swapped out.")),
   el("li", {}, el("span", {}, el("b", {}, "Open the plan here"), " to share it or follow it on the day.")));
-const proof = () => el("p", { class: "proof" }, "A live agent: ", el("a", { href: AGENTVERSE, target: "_blank", rel: "noopener" }, "see it on Agentverse"), ". Replies in 5 to 9 seconds in our tests. Every stop is quoted from Wikivoyage.");
+const proof = () => el("p", { class: "proof" }, "A live agent: ", el("a", { href: AGENTVERSE, target: "_blank", rel: "noopener" }, "see it on Agentverse"), ". Replies in about 7 to 13 seconds in our tests. Every stop is quoted from Wikivoyage.");
 
 function sampleList() {
   return el("section", { class: "samples" },
@@ -565,7 +565,7 @@ function ribbon(day) {
   const box = el("div", { class: "ribbon grow", role: "img", "aria-label": "The day from start to finish: stops, moves and free time" });
   day.s.forEach((s, i) => {
     if (s.mv) box.append(el("div", { class: "mv", style: `left:${pos(s.t - s.mv[2] - 10)};width:${wid(s.mv[2])}` }));
-    if (s.w === "Evening" && day.fr && day.fr.m > 20) box.append(el("div", { class: "free", style: `left:${pos(day.fr.at)};width:${wid(day.fr.m)}` }, "free"));
+    if (s.w === "Evening" && day.s.findIndex(x => x.w === "Evening") === i && day.fr && day.fr.m > 20) box.append(el("div", { class: "free", style: `left:${pos(day.fr.at)};width:${wid(day.fr.m)}` }, "free"));
     box.append(el("div", { class: "blk" + (s.k === "eat" || s.k === "drink" ? " food" : ""), style: `left:${pos(s.t)};width:${wid(s.l - s.t)}`, title: `${clock(s.t)} ${s.n}` }, `${i + 1} ${s.n}`));
   });
   const ticks = el("div", { class: "ticks num" });
@@ -587,7 +587,7 @@ function showDay(n) {
   if (day.tr) body.append(el("div", { class: "leg" }, `✈ Travel ${day.tr.f} → ${day.tr.t} · about ${day.tr.km.toLocaleString("en")} km · ${day.tr.how}, about ${hours(day.tr.m)} door to door. `,
     day.tr.q ? `The guide: “${day.tr.q}” ` : "", el("a", { href: day.tr.url }, "Compare trains, buses and flights")));
   day.s.forEach((s, i) => {
-    if (s.w === "Evening" && day.fr) body.append(el("div", { class: "freerow" }, el("span", { class: "caps" }, `${clock(day.fr.at)}–${clock(day.fr.at + day.fr.m)} · free time, about ${hours(day.fr.m)}`), " Rest, wander, or catch up if you are running late."));
+    if (s.w === "Evening" && day.s.findIndex(x => x.w === "Evening") === i && day.fr) body.append(el("div", { class: "freerow" }, el("span", { class: "caps" }, `${clock(day.fr.at)}–${clock(day.fr.at + day.fr.m)} · free time, about ${hours(day.fr.m)}`), " Rest, wander, or catch up if you are running late."));
     if (s.mv) body.append(el("div", { class: "leg" }, `↓ ${s.mv[0]} · ${s.mv[1]} km · about ${s.mv[2]} min · `, el("a", { href: dirs(day.s[i - 1], s, s.mv[0]) }, "Directions")));
     body.append(stopCard(s, i, day));
   });
@@ -608,7 +608,7 @@ function showDay(n) {
 }
 
 function stopCard(s, i, day) {
-  const meal = { Lunch: "Lunch", Evening: "Dinner or drinks" }[s.w];
+  const meal = { Lunch: "Lunch", Evening: s.k === "eat" ? "Dinner" : "Drinks", Late: "Late" }[s.w];
   const tag = s.b ? el("span", { class: "tag caps" + (s.b.includes("famous") ? " fam" : "") }, s.b) : null;
   const read = [`leave ${clock(s.l)}`, `stay ${hours(s.l - s.t)}`, s.la == null ? s.ad : `${Math.abs(s.la).toFixed(3)}° ${s.la >= 0 ? "N" : "S"} ${Math.abs(s.lo).toFixed(3)}° ${s.lo >= 0 ? "E" : "W"}`];
   if (s.e) read.push(`guide entry ${s.e}`);
@@ -751,7 +751,10 @@ function whatsapp(day) {
 
 function calendar(only) {
   const esc = s => s.replace(/[\\,;]/g, m => "\\" + m).replace(/\n/g, "\\n");
-  const stamp = (iso, m) => iso.replace(/-/g, "") + "T" + String(Math.floor(m / 60)).padStart(2, "0") + String(m % 60).padStart(2, "0") + "00";
+  const stamp = (iso, m) => {  // stops after midnight fall on the next calendar day
+    const d = new Date(iso + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + Math.floor(m / 1440)); m %= 1440;
+    return d.toISOString().slice(0, 10).replace(/-/g, "") + "T" + String(Math.floor(m / 60)).padStart(2, "0") + String(m % 60).padStart(2, "0") + "00";
+  };
   const ev = [];
   for (const d of only ? [only] : trip.days) for (const s of d.s) {
     if (!d.dt) continue;

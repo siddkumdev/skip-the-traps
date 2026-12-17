@@ -345,7 +345,27 @@ assert [s["n"] for s in good.trip["days"][0]["s"]] == ["River Walk", "Mario", "O
 assert "stops picked by fake picker" in good.note and "Gift Street" not in prompts[-1]  # traps never reach the AI
 A.call_models = picker({"morning": 999, "lunch": "x", "afternoon": "Mario", "evening": "Corner Bar"})
 mixed = [s["n"] for s in answer(FULL).trip["days"][0]["s"]]
-assert mixed[-1] == "Corner Bar" and len(mixed) == 4 and mixed[2] != "Mario", mixed  # bad ids and wrong slots are refilled
+assert mixed[-1] == "Corner Bar" and len(mixed) == 4 and mixed[1] == "Mario" and mixed[0] != "Mario", mixed  # bad ids dropped; sights and lunch filled in
+def shaper(stops):
+    def call(system, user, max_tokens, budget, models=A.MODELS):
+        if system != A.PICK_PROMPT:
+            return None, "no reading model"
+        prompts.append(user)
+        ids = {A.re.sub(r" \((?:very )?famous\)$", "", line.split(" | ")[4].split(":")[0]): int(line.split(" | ")[0])
+               for line in user.splitlines() if line[:1].isdigit()}
+        return {"days": [{"day": 1, "stops": [[ids.get(x["id"], 999), x["slot"], x["start"], x["minutes"]] for x in stops]}]}, "fake shaper"
+    return call
+
+
+A.call_models = shaper([{"id": "River Walk", "slot": "morning", "start": "10:00", "minutes": 45},
+                        {"id": "Old Mill", "slot": "morning", "start": "11:00", "minutes": 60},
+                        {"id": "Mario", "slot": "evening", "start": "21:00", "minutes": 90},
+                        {"id": "Corner Bar", "slot": "late", "start": "23:30", "minutes": 120}])
+night = answer(FULL).trip["days"][0]["s"]
+got = [(x["n"], x["w"], x["t"]) for x in night]
+assert got[0] == ("River Walk", "Morning", 600) and night[0]["l"] == 645 and got[1][:2] == ("Old Mill", "Morning"), got  # the AI's times and lengths
+assert ("Mario", "Evening", 1260) in got and ("Corner Bar", "Late", 1410) in got and A.clock(1530) == "1:30", got  # late dinner, a club after 23:00
+assert sum(x["w"] == "Lunch" for x in night) == 1, got  # a missing lunch is filled in
 answer(FULL + ", no crowds please")
 assert "Big Tower" not in prompts[-1] and "Old Mill" in prompts[-1]  # "no crowds": famous places never reach the AI
 A.call_models = lambda *a, **k: (None, "Groq: 429; ASI:One: TimeoutError")
@@ -366,7 +386,7 @@ town = A.listings(CITY, "Testville")
 far = {**next(p for p in town if p["name"] == "Old Mill"), "name": "Far Peak", "lat": 1.0}
 lone = [p for p in town if p["kind"] != "see"] + [far, next(p for p in town if p["name"] == "River Walk")]
 walk = next(p for p in lone if p["name"] == "River Walk")
-kept = A.plan_days(lone, 1, [], ai=[{"Morning": walk, "Afternoon": far}])
+kept = A.plan_days(lone, 1, [], ai=[[("Morning", walk, None, None), ("Afternoon", far, None, None)]])
 assert "Far Peak" in [p["name"] for _, p in kept[0]], kept  # a far AI pick beats an empty slot
 pin = A.listings("* {{marker | name=Blue Lake | type=do | lat=43.05 | long=76.98 }} is a scenic lake high in the mountains, great for hiking.", "Testville")
 assert pin and pin[0]["kind"] == "do" and pin[0]["text"].startswith("Blue Lake is a scenic lake"), pin
@@ -395,9 +415,9 @@ idea = A.wish_ideas(["surf lesson"], {"surf lesson": ["surf"]}, [("Testville", [
 A.get_json, A.read_pages, A.country_of = saved
 assert idea["surf lesson"]["pg"] == "Beachtown" and idea["surf lesson"]["n"] == "Wave School" and 10 <= idea["surf lesson"]["km"] <= 15, idea  # the city itself is in the plan, not "not in the guide"
 mill, nonna = (next(p for p in town if p["name"] == n) for n in ("Old Mill", "Nonna"))
-light = A.plan_days(town, 1, [], ai=[{"Morning": mill, "Lunch": nonna, "Afternoon": None, "Evening": None}], relaxed=True)
+light = A.plan_days(town, 1, [], ai=[[("Morning", mill, None, None), ("Lunch", nonna, None, None), ("Afternoon", None, None, None), ("Evening", None, None, None)]], relaxed=True)
 assert [p["name"] for _, p in light[0]] == ["Old Mill", "Nonna"], light  # a relaxed day keeps the AI's empty slots
-full = A.plan_days(town, 1, [], ai=[{"Morning": mill, "Lunch": nonna, "Afternoon": None, "Evening": None}])
+full = A.plan_days(town, 1, [], ai=[[("Morning", mill, None, None), ("Lunch", nonna, None, None), ("Afternoon", None, None, None), ("Evening", None, None, None)]])
 assert len(full[0]) == 4  # otherwise empty slots are filled
 
 # Travel between cities, arrival and departure, and wishes put on the plan.
@@ -480,7 +500,7 @@ assert asyncio.run(chat('{"action": "late_keep"}'))[1].content[0].text == "Kept 
 assert "We are 4 people in total." in storage["trip:someone:"]["text"]  # a button change is kept in words for the next change
 asyncio.run(chat("3 days in Testville", "chat-b"))
 assert storage["trip:someone:chat-b"]["text"] == "3 days in Testville" and "4 people" in storage["trip:someone:"]["text"]  # chats apart
-assert "3 days in testville" not in (storage.get("cache") or {})  # a plan picked by rules is not kept for others
+assert A.CACHE_V + "3 days in testville" not in (storage.get("cache") or {})  # a plan picked by rules is not kept for others
 asyncio.run(chat("2 days in Bigcity", "chat-b"))
 assert storage["trip:someone:chat-b"]["text"] == "2 days in Bigcity"  # a new trip in the same chat keeps its own words
 mem = SimpleNamespace(get=storage.get, set=storage.__setitem__)
@@ -489,7 +509,7 @@ ai_plan = A.Reply(["plan"], note="read by Groq; stops picked by Groq", trip=save
 A.remember(SimpleNamespace(storage=mem), "3 days in Testville", ai_plan)
 again = asyncio.run(chat("3 days in  testville", "chat-c"))
 assert "from the 24 h cache" in logged[-2] and again[1].content[0].text == "plan"  # a repeat costs no AI request
-assert storage["cache"]["3 days in testville"]["request"]["prefs"] == {} and "prefs:someone" not in storage  # nobody's prefs spread
+assert storage["cache"][A.CACHE_V + "3 days in testville"]["request"]["prefs"] == {} and "prefs:someone" not in storage  # nobody's prefs spread
 A.remember(SimpleNamespace(storage=SimpleNamespace(get=lambda k: 1 / 0, set=None)), "x", ai_plan)  # a broken store is ignored
 storage.clear()
 assert "expired" in asyncio.run(chat('{"action": "cheaper"}'))[1].content[0].text
@@ -570,4 +590,27 @@ A.WALKS.clear()
 _day = {"n": 1, "stops": [("Morning", {"name": "Art Museum", "text": "Paintings."}), ("Afternoon", {"name": "Hill Park", "text": "Views."})]}
 assert A.daylight_swaps([_day], {1: 15 * 60 + 50}) == [1] and _day["stops"][0][1]["name"] == "Hill Park"
 assert A.daylight_swaps([_day], {1: 18 * 60}) == []  # ASI:One's "@handle " prefix is removed before reading
+trip3 = [("A", "{{geo|0|0}}"), ("C", "{{geo|0|2}}"), ("B", "{{geo|0|1}}")]
+assert [c[0] for c in A.travel_order(trip3, A.geo_of)] == ["A", "B", "C"]  # no doubling back
+assert A.leg("A", {"lat": 0, "lon": 0}, "B", {"lat": 0, "lon": 5}, "", fly=True)["how"] == "Fly"
+assert A.leg("A", {"lat": 0, "lon": 0}, "B", {"lat": 0, "lon": 5}, "")["how"] != "Fly"
+A.ALIAS[A.plain("Cusco")] = "Cuzco"
+assert A.canon("Cusco") == "Cuzco" and A.canon("Lima") == "Lima"
+saved = A.read_pages, A.history
+A.read_pages = lambda titles: {"Coldtown": "{{geo|60|10}}", "Warmtown": "{{geo|36|-5}}"}
+A.history = lambda spots, start, days: [{"temperature_2m_mean": [5, 6, 4], "year": 2026}, {"temperature_2m_mean": [23, 24, 21], "year": 2026}]
+best, why = A.pick_destination({"suggest": ["Coldtown", "Warmtown"], "likes": ["beaches"], "search_terms": [], "start": date(2027, 3, 5), "days": 3})
+A.read_pages, A.history = saved
+assert best == "Warmtown" and "2 of 3 warm days" in why and "Coldtown" in why, why
+A.read_pages = lambda titles: {"Coldtown": "{{geo|60|10}}", "Warmtown": "{{geo|36|-5}}"}
+A.history = lambda spots, start, days: [{"temperature_2m_mean": [5, 6, 4], "year": 2026}, {"temperature_2m_mean": [16, 17, 15], "year": 2026}]
+best, why = A.pick_destination({"suggest": ["Coldtown", "Warmtown"], "likes": ["beaches"], "search_terms": [], "start": date(2027, 3, 5), "days": 3})
+A.read_pages, A.history = saved
+assert best == "Warmtown" and "warmest of them" in why and "16 °C" in why and "0 of" not in why, why
+saved = A.read_pages
+A.read_pages = lambda titles: {"Big Ruin": "{{geo|10.2|20.2}}\nBig Ruin is a mountain-top ruin, a day out from town.\n==Get in=="}
+base = ("Testville", [{"kind": "eat", "name": "Cafe", "lat": 10.0, "lon": 20.0}], "")
+A.add_sites(["Big Ruin"], [base])
+A.read_pages = saved
+assert base[1][-1]["name"] == "Big Ruin" and base[1][-1]["_stay"] == 360 and base[1][-1]["text"].startswith("Big Ruin is"), base[1][-1]
 print("all checks passed")
