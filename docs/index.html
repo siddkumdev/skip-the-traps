@@ -195,9 +195,9 @@ footer{border-top:1px solid var(--line);padding:22px 0 40px;color:var(--mute);fo
 <main id="app"><div class="wrap empty"><h1>Skip the Traps<em>Loading your plan…</em></h1></div></main>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script>
-"use strict";
 // Locked-down embeds (e.g. the Merry Shipmas tester view) throw on serviceWorker; that must not stop the page.
 try { navigator.serviceWorker.register("sw.js").catch(() => {}); } catch {}
+"use strict";
 const AGENT = "https://asi1.ai/ai/skipthetraps";
 const CHAT_PREFILL = "https://asi1.ai/chat?prefill="; // ASI:One types this into a new chat's message box
 // Real plans made by the agent from these prompts (15 Dec 2026), so testers without an ASI:One account can see the output.
