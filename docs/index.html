@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Skip the Traps · trip plan</title>
+<title>Benzo · trip plan</title>
 <meta name="description" content="A timed trip plan that skips the tourist traps. Every stop is quoted from Wikivoyage.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -194,7 +194,7 @@ footer{border-top:1px solid var(--line);padding:22px 0 40px;color:var(--mute);fo
 </style>
 </head>
 <body>
-<main id="app"><div class="wrap empty"><h1>Skip the Traps<em>Loading your plan…</em></h1></div></main>
+<main id="app"><div class="wrap empty"><h1>Benzo<em>Loading your plan…</em></h1></div></main>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script>
 // Locked-down embeds (e.g. the Merry Shipmas tester view) throw on serviceWorker; that must not stop the page.
@@ -259,7 +259,7 @@ function planBox() {
     if (!v("where")) { msg.textContent = "Where are you going?"; form.elements.where.focus(); return; }
     const days = v("days") ? (/^\d+$/.test(v("days")) ? `${v("days")} days` : v("days")) : "";
     const text = [`${days ? days + " in " : ""}${v("where")}${v("when") ? " from " + v("when") : ""}`, v("who"), v("budget") && (/total|everything|each|per|day/i.test(v("budget")) ? v("budget") : v("budget") + " for everything"), v("love")].filter(Boolean).join(", ");
-    // The agent's own page sends to Skip the Traps alone. The prefill chat also included ASI:One's assistant, which answered instead.
+    // The agent's own page sends to Benzo alone. The prefill chat also included ASI:One's assistant, which answered instead.
     // Copy before opening the tab: the copy fails once the page loses focus.
     const copy = () => {  // the old copy command first: it works in browsers that block the clipboard API
       const t = el("textarea", { readonly: true, style: "position:fixed;opacity:0" }); t.value = text; document.body.append(t); t.select();
@@ -270,7 +270,7 @@ function planBox() {
     const shown = note => msg.replaceChildren(el("b", {}, note), el("span", { class: "say" }, text),
       el("button", { class: "btn", type: "button", onclick: e => { const b = e.currentTarget; copy().then(() => { b.textContent = "Copied ✓"; setTimeout(() => { b.textContent = "Copy again"; }, 2000); },
         () => { getSelection().selectAllChildren(b.previousSibling); b.textContent = "Selected: press Ctrl+C"; }); } }, "Copy again"),
-      left.length ? el("span", {}, `You left out ${left.join(", ")}, so Skip the Traps will guess.`) : "");
+      left.length ? el("span", {}, `You left out ${left.join(", ")}, so Benzo will guess.`) : "");
     copy().then(() => shown("Copied. In the chat that just opened, paste it and press send:"), () => shown("In the chat that just opened, send this:"));
     open(AGENT, "_blank", "noopener");
   };
@@ -293,7 +293,7 @@ function sampleList() {
 
 function emptyPage(message) {
   app.replaceChildren(el("div", { class: "wrap empty" },
-    el("h1", {}, "Skip the Traps", el("em", {}, "Trip plans that skip the tourist traps.")),
+    el("h1", {}, "Benzo", el("em", {}, "Trip plans that skip the tourist traps.")),
     el("p", { class: "lede" }, message || "Say where you are going, for how many days, with whom and on what budget. You get a timed day-by-day plan, and every stop is quoted from Wikivoyage, written by travellers."),
     message ? null : planBox(),
     sampleList()));
@@ -326,7 +326,7 @@ async function landing() {
   const beats = [];
   const add = (kind, j, ...kids) => { const node = el("section", { class: `beat ${kind}` }, el("div", { class: "in" }, ...kids)); beats.push({ node, kind, j }); };
   add("orbit", 0,
-    el("h1", {}, "Skip the Traps", el("em", {}, "Trip plans that skip the tourist traps.")),
+    el("h1", {}, "Benzo", el("em", {}, "Trip plans that skip the tourist traps.")),
     planBox(), steps(), proof(),
     el("p", { class: "hint" }, "Scroll to walk a real plan for Lisbon ↓"));
   add("dive", -1,
@@ -364,7 +364,7 @@ async function landing() {
   const gl = el("div", { class: "gl", "aria-hidden": "true" });
   const box = el("div", { class: "land at-orbit" },
     el("div", { class: "stars", style: `background-image:${STARS}` }), gl, el("div", { class: "shade" }), prog,
-    el("div", { class: "bar" }, el("span", {}, el("b", {}, "Skip the Traps"), el("span", { class: "long" }, " · trip plans")),
+    el("div", { class: "bar" }, el("span", {}, el("b", {}, "Benzo"), el("span", { class: "long" }, " · trip plans")),
       el("a", { href: SAMPLES[0].h, onclick: () => scrollTo(0, 0) }, el("span", { class: "long" }, "Skip the show: "), "Open the Lisbon plan")),
     hud,
     el("nav", { class: "rail", "aria-label": "Day 1 stops" }, railBtns),
@@ -531,7 +531,7 @@ function render(forceToday) {
   const pan = el("div", { class: "pan", role: "img", "aria-label": `${t.ti} panorama` });
   if (t.ban) pan.style.backgroundImage = `url("${filePath(t.ban, 2000)}")`;
   const hero = el("header", { class: "hero" }, pan, el("div", { class: "shade" }),
-    el("div", { class: "brand caps" }, el("b", {}, "Skip the Traps"), " · trip plan"),
+    el("div", { class: "brand caps" }, el("b", {}, "Benzo"), " · trip plan"),
     el("div", { class: "wrap" },
       el("h1", {}, t.ti, el("em", {}, "minus the traps")),
       el("div", { class: "facts caps" }, facts.map(f => el("span", {}, f))),
@@ -555,7 +555,7 @@ function render(forceToday) {
   app.replaceChildren(hero, el("div", { class: "wrap layout" }, main, side),
     el("footer", {}, el("div", { class: "wrap" },
       el("p", {}, "Places, quotes, hours and prices: ", t.src.map((n, i) => [i ? ", " : "", el("a", { href: "https://en.wikivoyage.org/wiki/" + encodeURIComponent(n.replace(/ /g, "_")) }, n)]), " on Wikivoyage, CC BY-SA. Photos: Wikimedia Commons. Map: © OpenStreetMap contributors. Weather: Open-Meteo.", t.cr && t.cr.filter(c => c !== "Open-Meteo").length ? " Also: " + t.cr.filter(c => c !== "Open-Meteo").join(", ") + "." : ""),
-      el("p", {}, "Made by ", el("a", { href: AGENT }, "Skip the Traps"), " on ASI:One. Check opening hours before you go. ",
+      el("p", {}, "Made by ", el("a", { href: AGENT }, "Benzo"), " on ASI:One. Check opening hours before you go. ",
         t.st ? el("a", { href: "#", onclick: e => { e.preventDefault(); const p = new URLSearchParams(location.hash.slice(1)); p.set("today", "1"); location.hash = p.toString(); } }, "Preview today mode") : null))));
   buildMap();
   showDay(current);
@@ -773,7 +773,7 @@ function calendar(only) {
     ev.push("BEGIN:VEVENT", `UID:${d.dt}-${s.t}-${Math.random().toString(36).slice(2)}@skipthetraps`, `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}Z`,
       `DTSTART:${stamp(d.dt, s.t)}`, `DTEND:${stamp(d.dt, s.l)}`, `SUMMARY:${esc(s.n)}`, `DESCRIPTION:${esc("“" + s.q + "” (Wikivoyage)")}`, ...(s.la != null ? [`GEO:${s.la};${s.lo}`] : []), "END:VEVENT");
   }
-  const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Skip the Traps//EN", ...ev, "END:VCALENDAR"].join("\r\n");
+  const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Benzo//EN", ...ev, "END:VCALENDAR"].join("\r\n");
   const a = el("a", { href: URL.createObjectURL(new Blob([ics], { type: "text/calendar" })), download: `${trip.ti.replace(/\W+/g, "-")}${only ? "-day-" + only.n : ""}.ics` });
   document.body.append(a); a.click(); a.remove();
 }

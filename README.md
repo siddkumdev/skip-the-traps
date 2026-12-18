@@ -1,4 +1,4 @@
-# Skip the Traps
+# Benzo
 
 Going somewhere for the first time? Say where, how long, who is going, your budget and your dates. You get a timed plan for each day that skips the tourist traps, ready to forward to the rest of your group.
 
