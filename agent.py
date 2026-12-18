@@ -51,12 +51,26 @@ agent = Agent()
 # Wikimedia allows 10 requests a minute without a contact link, and 200 with one.
 USER_AGENT = f"trip-agent/2.0 (https://agentverse.ai/agents/details/{agent.address}/profile)"
 
-TRAP = re.compile(
+CONTRAST = re.compile(r"\b(?:respite|escape|break|refuge|relief|change|retreat|haven|away) from\b|\bunlike\b|\binstead of\b|"
+                      r"\brather than\b|\bcompared (?:to|with)\b|\b(?:antidote|alternative) to\b", re.I)
+
+
+class Warns:
+    """A warning pattern that skips contrasts: "a respite from the overpriced bars nearby" praises the place."""
+    def __init__(self, pattern):
+        self.pattern, self.rx = pattern, re.compile(pattern, re.I)
+
+    def search(self, text):
+        return next((m for m in self.rx.finditer(text)
+                     if not CONTRAST.search(re.split(r"[.!?;]", text[max(0, m.start() - 60):m.start()])[-1])), None)
+
+
+TRAP = Warns(
     r"tourist[- ]trap|(?<!less )(?<!not )(?<!non-)\btouristy|\boverpriced|rip-?offs?\b|"
-    r"(?:full of|packed with|overrun (?:with|by)|aimed at) (?:foreign )?tourists", re.I)
+    r"(?:full of|packed with|overrun (?:with|by)|aimed at) (?:foreign )?tourists")
 # Good enough reason to leave a place out of the plan, even if it is not strictly a trap.
-AVOID = re.compile(TRAP.pattern + r"|tour (?:groups|bus)|\bpolice\b|pointless|not worth|disappoint|\bscam|off[- ]limits|"
-                   r"(?:order|turn)\w* (?:people|visitors|tourists) away", re.I)
+AVOID = Warns(TRAP.pattern + r"|tour (?:groups|bus)|\bpolice\b|pointless|not worth|disappoint|\bscam|off[- ]limits|"
+                r"(?:order|turn)\w* (?:people|visitors|tourists) away")
 CROWDED = re.compile(r"food court|\bcrowd(?:s|ed)\b|\bbusy\b|\bqueues?\b|long lines?|\bpacked\b|tourist magnet|"
                      r"\bmost (?:popular|visited)\b", re.I)
 # A dessert or coffee stop is no lunch or dinner unless the guide also mentions real meals there.
@@ -778,6 +792,9 @@ def allowed(places, avoid=(), must=(), tiers=TIERS):
             or not p["tier"] and ("Splurge" in tiers or not PRICEY.search(p["text"]))]
 
 
+LUNCH_DETOUR_KM = 2  # more than this off the route between the stops around lunch: find a nearer place
+
+
 def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, start=None, ai=(), relaxed=False, reach=6):
     """Each day: the AI's picks (`ai`: one {slot: place} per day) where they pass the checks, else
     start at the best sight left (or a must-see), then take good places near it."""
@@ -861,6 +878,28 @@ def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, 
             used.add(options[0]["name"])
             return options[0]
 
+    def nearer_lunch(stops):
+        """A lunch far off the day's route gives way to a good place on the way (Tokyo: 3.6 km out between two stops in one building).
+        So does a splurge lunch on a day that already has a splurge dinner (Tokyo: ¥12000 lunch, then a three-star sushi bar)."""
+        at = next((i for i, (w, _) in enumerate(stops) if w == "Lunch"), None)
+        near = [p for _, p in stops[max(0, at - 1):at] + stops[at + 1:at + 2]] if at is not None else []
+        if not near or any(q.get("approx") or q.get("lat") is None for q in near):
+            return stops
+        detour = lambda p: sum(distance_km(p, q) for q in near) - (distance_km(*near) if len(near) == 2 else 0)
+        old = stops[at][1]
+        pricey = lambda p: p["tier"] == "Splurge" or not p["tier"] and bool(PRICEY.search(p["text"]))
+        second = pricey(old) and any(pricey(p) for w, p in stops if w in ("Evening", "Late") and p["kind"] == "eat")
+        if old["name"] in must_names or old.get("approx") or detour(old) <= LUNCH_DETOUR_KM and not second:
+            return stops
+        options = [p for p in ranked if p["name"] not in used and not p.get("approx") and fits(p, "Lunch") and detour(p) < 1
+                   and not (second and pricey(p))]
+        if not options:
+            return stops
+        new = max(options, key=lambda p: score(p, likes, quiet) - detour(p))
+        used.discard(old["name"])
+        used.add(new["name"])
+        return stops[:at] + [("Lunch", dict(new, _at=old.get("_at"), _stay=old.get("_stay")))] + stops[at + 1:]
+
     famous = max(places, key=lambda p: p["fame"], default=None)
     for day in range(days):
         weekday = (start + timedelta(days=day)).weekday() if start else None
@@ -868,7 +907,7 @@ def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, 
         if given:
             stops = shaped(given, {s[0] for s in ai[day] if not s[1]})
             if stops:
-                plan.append(stops)
+                plan.append(nearer_lunch(stops))
                 continue
         pick = {}  # the rules plan this day
         worth_it = not ai and day == 0 and not quiet and not must and famous and famous["fame"] >= FAMOUS \
@@ -889,7 +928,7 @@ def plan_days(places, days, likes, avoid=(), must=(), tiers=TIERS, quiet=False, 
             chosen("Evening", ("drink", "eat"), afternoon or morning) or take(("drink", "eat"), afternoon or morning, slot="Evening") \
             or chosen("Evening", ("drink", "eat"), afternoon or morning, far_ok=True)
         stops = [("Morning", morning), ("Lunch", lunch), ("Afternoon", afternoon), ("Evening", evening)]
-        plan.append([(when, p) for when, p in stops if p])
+        plan.append(nearer_lunch([(when, p) for when, p in stops if p]))
     return [far_day(d) for d in plan]
 
 
@@ -2180,6 +2219,8 @@ def trip_card(trip, page):
         badges = [{"type": "badge", "label": f"Skip: {pair['skip']['n']}", "variant": "warning"}]
         badges += [{"type": "badge", "label": f"Go: {pair['go']['n']}", "variant": "info"}] if pair["go"] else []
         children.append({"type": "group", "direction": "row", "gap": 8, "children": badges})
+    else:
+        children.append({"type": "text", "value": "The travel guide warns about no tourist traps for this trip, so there was nothing to swap.", "style": "muted"})
     if trip.get("mo"):
         children.append({"type": "text", "value": "Money: " + trip["mo"] + " Each stop shows the price the guide lists, in local money.", "style": "muted"})
     if trip["as"]:

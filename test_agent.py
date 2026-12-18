@@ -424,6 +424,20 @@ light = A.plan_days(town, 1, [], ai=[[("Morning", mill, None, None), ("Lunch", n
 assert [p["name"] for _, p in light[0]] == ["Old Mill", "Nonna"], light  # a relaxed day keeps the AI's empty slots
 full = A.plan_days(town, 1, [], ai=[[("Morning", mill, None, None), ("Lunch", nonna, None, None), ("Afternoon", None, None, None), ("Evening", None, None, None)]])
 assert len(full[0]) == 4  # otherwise empty slots are filled
+walk_ = next(p for p in town if p["name"] == "River Walk")
+far_eat = {**nonna, "name": "Far Diner", "lat": 10.03}  # about 3 km off, like Tokyo's burger between two stops in one building
+moved = A.plan_days(town + [far_eat], 1, [], ai=[[("Morning", mill, None, None), ("Lunch", far_eat, 735, None), ("Afternoon", walk_, None, None)]])
+lunch = next(p for w, p in moved[0] if w == "Lunch")
+assert lunch["name"] != "Far Diner" and lunch["_at"] == 735 and A.distance_km(lunch, mill) < 1, moved  # a nearer lunch, same time
+kept_ = A.plan_days(town, 1, [], ai=[[("Morning", mill, None, None), ("Lunch", nonna, None, None), ("Afternoon", walk_, None, None)]])
+assert next(p for w, p in kept_[0] if w == "Lunch")["name"] == "Nonna"  # a lunch on the way stays
+assert not A.TRAP.search("A really welcome respite from the overpriced and overrated bars in the surrounding area.")  # praise, not a warning
+assert not A.AVOID.search("Cheap, unlike the touristy places on the main square.") and A.TRAP.search("Overpriced, unlike its neighbours.")
+assert A.TRAP.search("Away from the river. Overpriced drinks.") and A.AVOID.search("Not worth it.")
+gold, bar = (next(p for p in town if p["name"] == n) for n in ("Gold Plate", "Corner Bar"))
+dinner = {**gold, "name": "Star Sushi", "kind": "eat"}
+two = A.plan_days(town + [dinner], 1, [], ai=[[("Morning", mill, None, None), ("Lunch", gold, None, None), ("Afternoon", walk_, None, None), ("Evening", dinner, None, None)]])
+assert next(p for w, p in two[0] if w == "Lunch")["tier"] != "Splurge", two  # one splurge meal a day
 
 # Travel between cities, arrival and departure, and wishes put on the plan.
 far_city = {"lat": 43.25, "lon": 76.95}
