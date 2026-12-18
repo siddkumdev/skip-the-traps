@@ -261,10 +261,15 @@ function planBox() {
     const text = [`${days ? days + " in " : ""}${v("where")}${v("when") ? " from " + v("when") : ""}`, v("who"), v("budget") && (/total|everything|each|per|day/i.test(v("budget")) ? v("budget") : v("budget") + " for everything"), v("love")].filter(Boolean).join(", ");
     // The agent's own page sends to Skip the Traps alone. The prefill chat also included ASI:One's assistant, which answered instead.
     // Copy before opening the tab: the copy fails once the page loses focus.
-    const copy = () => (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject());
+    const copy = () => {  // the old copy command first: it works in browsers that block the clipboard API
+      const t = el("textarea", { readonly: true, style: "position:fixed;opacity:0" }); t.value = text; document.body.append(t); t.select();
+      let ok = false; try { ok = document.execCommand("copy"); } catch {} t.remove();
+      return ok ? Promise.resolve() : navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject();
+    };
     const left = [["who", "who's going"], ["when", "the start date"], ["budget", "the budget"]].filter(([k]) => !v(k)).map(([, w]) => w);
     const shown = note => msg.replaceChildren(el("b", {}, note), el("span", { class: "say" }, text),
-      el("button", { class: "btn", type: "button", onclick: e => copy().then(() => { e.target.textContent = "Copied"; }, () => {}) }, "Copy again"),
+      el("button", { class: "btn", type: "button", onclick: e => { const b = e.currentTarget; copy().then(() => { b.textContent = "Copied ✓"; setTimeout(() => { b.textContent = "Copy again"; }, 2000); },
+        () => { getSelection().selectAllChildren(b.previousSibling); b.textContent = "Selected: press Ctrl+C"; }); } }, "Copy again"),
       left.length ? el("span", {}, `You left out ${left.join(", ")}, so Skip the Traps will guess.`) : "");
     copy().then(() => shown("Copied. In the chat that just opened, paste it and press send:"), () => shown("In the chat that just opened, send this:"));
     open(AGENT, "_blank", "noopener");
