@@ -117,7 +117,28 @@ footer{border-top:1px solid var(--line);padding:22px 0 40px;color:var(--mute);fo
 .steps b{font-weight:500}
 .proof{margin:18px 0 0;font-size:13px;color:var(--mute)}
 .proof a{color:var(--blue2)}
-@media(max-width:759px){.plan label,.plan label.wide{grid-column:span 3}}
+.plan label.where,.plan label.money{grid-column:span 4}
+.plan label.date,.plan label.cur{grid-column:span 2}
+.plan label.half{grid-column:span 3}
+.plan input[type=date]{color-scheme:dark;min-height:45px}
+.plan input[type=date]::-webkit-calendar-picker-indicator{filter:invert(.7) sepia(1) hue-rotate(180deg) saturate(3);cursor:pointer}
+.plan .box{position:relative;display:block}
+.plan .opts{position:absolute;z-index:5;left:0;right:0;top:calc(100% + 4px);margin:0;padding:4px;list-style:none;background:var(--panel);border:1px solid var(--line);border-radius:4px;max-height:264px;overflow:auto;box-shadow:0 12px 32px rgba(0,0,0,.45);font-variant-caps:normal;letter-spacing:0}
+.plan .opts li{padding:8px 10px;border-radius:3px;font-size:15px;color:var(--ink);cursor:pointer}
+.plan .opts li:hover,.plan .opts li[aria-selected=true]{background:rgba(111,168,245,.16);color:var(--blue2)}
+.plan .slide{align-content:start}
+.plan .slide .top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.plan .slide .val{font-size:16px;color:var(--ink);font-variant-caps:normal;letter-spacing:0;font-variant-numeric:tabular-nums}
+.plan input[type=range]{-webkit-appearance:none;appearance:none;height:45px;padding:0;margin:0;border:0;background:transparent;cursor:pointer}
+.plan input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(90deg,var(--blue) var(--p),var(--line) var(--p))}
+.plan input[type=range]::-moz-range-track{height:4px;border-radius:2px;background:var(--line)}
+.plan input[type=range]::-moz-range-progress{height:4px;border-radius:2px;background:var(--blue)}
+.plan input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-7px;border-radius:50%;background:var(--ink);border:3px solid var(--blue)}
+.plan input[type=range]::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:var(--ink);border:3px solid var(--blue)}
+.plan input[type=range]:focus{outline:none}
+.plan input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(111,168,245,.35)}
+.plan input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rgba(111,168,245,.35)}
+@media(max-width:759px){.plan label,.plan label.wide,.plan label.half{grid-column:span 3}.plan label.where,.plan label.money,.plan label.date,.plan label.cur{grid-column:1/-1}}
 .samples{max-width:640px;margin-top:36px}
 .samples a{display:grid;gap:4px;padding:14px 0;border-top:1px solid var(--line);color:var(--ink);text-decoration:none}
 .samples a:hover .city,.samples a:focus-visible .city{color:var(--blue)}
@@ -243,23 +264,88 @@ function readHash() {
   return { t: p.get("t"), d: +p.get("d") || 1, today: p.get("today") === "1" };
 }
 
+const PLACES = ["Amsterdam", "Athens", "Bali", "Bangkok", "Barcelona", "Berlin", "Budapest", "Buenos Aires", "Cairo", "Cape Town", "Chiang Mai", "Copenhagen", "Cusco", "Dubai", "Dublin", "Edinburgh", "Florence", "Hanoi", "Havana", "Ho Chi Minh City", "Hong Kong", "Iceland", "Istanbul", "Japan", "Jaipur", "Kyoto", "Kerala", "Lisbon", "London", "Los Angeles", "Madrid", "Marrakesh", "Mexico City", "Milan", "Morocco", "Mumbai", "Munich", "Naples", "New Delhi", "New York City", "Osaka", "Paris", "Porto", "Prague", "Reykjavík", "Rio de Janeiro", "Rome", "San Francisco", "Santorini", "Seoul", "Seville", "Singapore", "Sydney", "Taipei", "Tbilisi", "Tokyo", "Toronto", "Valencia", "Venice", "Vienna"];
+const CURRENCIES = ["USD $ US dollar", "EUR € Euro", "GBP £ Pound", "INR ₹ Indian rupee", "JPY ¥ Japanese yen", "AUD Australian dollar", "CAD Canadian dollar", "SGD Singapore dollar", "AED UAE dirham", "CHF Swiss franc", "THB Thai baht", "MXN Mexican peso"];
+const LIKES = ["food", "street food", "coffee", "wine", "craft beer", "markets", "museums", "art", "history", "architecture", "nightlife", "live music", "shopping", "parks", "nature", "hiking", "beaches", "views", "hidden gems", "no crowds", "no tourist traps", "quiet places", "slow pace", "vegetarian", "vegan", "halal", "kid-friendly", "no long walks"];
+const BUDGETS = [0, 100, 200, 300, 400, 500, 750, 1000, 1250, 1500, 2000, 2500, 3000, 4000, 5000, 7500, 10000, 15000, 20000];
+let comboIds = 0;
+// A text box with a list that filters as you type; `multi` adds each pick to a comma list (likes), else it replaces the text.
+function combo(name, label, options, hint, cls, multi = false) {
+  const id = `${name}-${++comboIds}`;
+  const input = el("input", { name, placeholder: "e.g. " + hint, autocomplete: "off", "aria-label": label, role: "combobox", "aria-expanded": "false", "aria-autocomplete": "list", "aria-controls": id });
+  const list = el("ul", { class: "opts", id, role: "listbox", hidden: true });
+  let shown = [], active = -1;
+  const close = () => { list.hidden = true; input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); };
+  const render = () => {
+    const parts = multi ? input.value.split(",").map(s => s.trim().toLowerCase()) : [];
+    const q = (multi ? parts[parts.length - 1] : input.value.trim().toLowerCase()) || "";
+    shown = options.filter(o => o.toLowerCase().includes(q) && !parts.includes(o.toLowerCase()) && o.toLowerCase() !== input.value.trim().toLowerCase()).slice(0, 8);
+    active = -1;
+    list.replaceChildren(...shown.map((o, i) => el("li", { role: "option", id: `${id}-${i}`, "aria-selected": "false", onmousedown: e => { e.preventDefault(); pick(o); } }, o)));
+    list.hidden = !shown.length;
+    input.setAttribute("aria-expanded", String(!list.hidden));
+  };
+  const pick = o => {
+    input.value = multi ? [...input.value.split(",").slice(0, -1).map(s => s.trim()).filter(Boolean), o].join(", ") + ", " : o;
+    input.dispatchEvent(new Event("change"));
+    multi ? render() : close();
+  };
+  const move = d => {
+    if (list.hidden) render();
+    if (!shown.length) return;
+    active = (active + d + shown.length) % shown.length;
+    [...list.children].forEach((li, i) => li.setAttribute("aria-selected", String(i === active)));
+    input.setAttribute("aria-activedescendant", `${id}-${active}`);
+    list.children[active].scrollIntoView({ block: "nearest" });
+  };
+  input.addEventListener("input", render);
+  input.addEventListener("focus", render);
+  input.addEventListener("blur", close);
+  input.addEventListener("keydown", e => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); move(e.key === "ArrowDown" ? 1 : -1); }
+    else if (e.key === "Enter" && !list.hidden && active >= 0) { e.preventDefault(); pick(shown[active]); }
+    else if (e.key === "Escape" && !list.hidden) { e.preventDefault(); close(); }
+  });
+  return el("label", { class: "combo " + cls }, label, el("span", { class: "box" }, input, list));
+}
+function slider(name, label, max, value, show, cls) {
+  const out = el("output", { class: "val" }), input = el("input", { type: "range", name, min: 0, max, step: 1, value });
+  input.paint = () => { out.textContent = show(+input.value); input.setAttribute("aria-valuetext", out.textContent); input.style.setProperty("--p", `${input.value / max * 100}%`); };
+  input.addEventListener("input", input.paint);
+  input.paint();
+  return el("label", { class: "slide " + cls }, el("span", { class: "top" }, label, out), input);
+}
+
 // The visitor types their own trip here; the page builds and copies the message, then they open the agent's chat.
 const AGENTVERSE = "https://agentverse.ai/agents/details/agent1qg9wun9kkzjxlrlayvejvjsszz36rqahnaxpdxzgad3x8r8psqt3vrfy66c/profile";
 function planBox() {
-  const field = (name, label, hint, cls = "") => el("label", { class: cls }, label, el("input", { name, placeholder: "e.g. " + hint, autocomplete: "off" }));
   const msg = el("p", { class: "msg", "aria-live": "polite" });
+  const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const today = new Date(), later = new Date(); later.setFullYear(today.getFullYear() + 1);
+  const cur = () => { const c = form.elements.cur.value.trim(); return { code: (c.match(/^[A-Za-z]{3}/) || ["USD"])[0].toUpperCase(), sign: (c.match(/[$€£₹¥]/) || [""])[0] }; };
+  const money = n => { const { code, sign } = cur(); return sign ? sign + n.toLocaleString("en") : `${n.toLocaleString("en")} ${code}`; };
   const form = el("form", { class: "plan" },
-    field("where", "Where", "Lisbon", "wide"), field("days", "Days", "4", "wide"),
-    field("who", "Who's going", "2 adults"), field("when", "From", "12 Jan"), field("budget", "Budget", "$1200 in total"),
-    field("love", "What you love, what to avoid", "food, no crowds", "full"),
+    combo("where", "Where", PLACES, "Lisbon", "where"),
+    el("label", { class: "date" }, "From", el("input", { type: "date", name: "when", min: iso(today), max: iso(later) })),
+    slider("days", "Days", 13, 2, i => `${i + 1} ${i ? "days" : "day"}`, "half"),
+    slider("who", "Who's going", 9, 1, i => i ? `${i + 1} people` : "Solo", "half"),
+    slider("budget", "Budget for everything", BUDGETS.length - 1, 0, i => i ? money(BUDGETS[i]) : "Not sure", "money"),
+    combo("cur", "Currency", CURRENCIES, "USD", "cur"),
+    combo("love", "What you love, what to avoid", LIKES, "food, no crowds", "full", true),
     el("div", { class: "go" }, el("button", { class: "btn main", type: "submit" }, "Plan my trip"), el("a", { href: SAMPLES[0].h, onclick: () => scrollTo(0, 0) }, "or see a sample plan")),
     msg);
+  form.elements.cur.value = "USD $ US dollar";
+  form.elements.cur.addEventListener("change", () => form.elements.budget.paint());
+  form.elements.cur.addEventListener("input", () => form.elements.budget.paint());
   form.onsubmit = e => {
     e.preventDefault();
-    const v = k => form.elements[k].value.trim();
-    if (!v("where")) { msg.textContent = "Where are you going?"; form.elements.where.focus(); return; }
-    const days = v("days") ? (/^\d+$/.test(v("days")) ? `${v("days")} days` : v("days")) : "";
-    const text = [`${days ? days + " in " : ""}${v("where")}${v("when") ? " from " + v("when") : ""}`, v("who"), v("budget") && (/total|everything|each|per|day/i.test(v("budget")) ? v("budget") : v("budget") + " for everything"), v("love")].filter(Boolean).join(", ");
+    const f = form.elements, where = f.where.value.trim();
+    if (!where) { msg.textContent = "Where are you going?"; f.where.focus(); return; }
+    const days = +f.days.value + 1, people = +f.who.value + 1, budget = BUDGETS[+f.budget.value];
+    const when = f.when.value ? new Date(f.when.value + "T12:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "";
+    const love = f.love.value.replace(/[,\s]+$/, "");
+    const text = [`${days} ${days > 1 ? "days" : "day"} in ${where}${when ? " from " + when : ""}`, people > 1 ? `${people} people` : "solo",
+      budget && money(budget) + " for everything", love].filter(Boolean).join(", ");
     // The agent's own page sends to Benzo alone. The prefill chat also included ASI:One's assistant, which answered instead.
     // The chat opens on a second click, so people read the message and know it's copied before they leave the page.
     const copy = () => {  // the old copy command first: it works in browsers that block the clipboard API
@@ -267,14 +353,14 @@ function planBox() {
       let ok = false; try { ok = document.execCommand("copy"); } catch {} t.remove();
       return ok ? Promise.resolve() : navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject();
     };
-    const left = [["who", "who's going"], ["when", "the start date"], ["budget", "the budget"]].filter(([k]) => !v(k)).map(([, w]) => w);
+    const left = [!when && "the start date", !budget && "the budget"].filter(Boolean);
     const say = el("span", { class: "say" }, text);
     const shown = note => {
       const chat = el("a", { class: "btn main", href: AGENT, target: "_blank", rel: "noopener" }, "Open Benzo's chat ↗");
       msg.replaceChildren(el("b", {}, note), say, el("span", { class: "row" }, chat,
         el("button", { class: "btn", type: "button", onclick: e => { const b = e.currentTarget; copy().then(() => { b.textContent = "Copied ✓"; setTimeout(() => { b.textContent = "Copy again"; }, 2000); },
           () => { getSelection().selectAllChildren(say); b.textContent = "Selected: press Ctrl+C"; }); } }, "Copy again")),
-        left.length ? el("span", {}, `You left out ${left.join(", ")}, so Benzo will guess.`) : "");
+        left.length ? el("span", {}, `You left out ${left.join(" and ")}, so Benzo will guess.`) : "");
       Object.assign(form.querySelector("[type=submit]"), { className: "btn", textContent: "Update message" });  // one blue button: the next step
       chat.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
     };
