@@ -117,8 +117,8 @@ footer{border-top:1px solid var(--line);padding:22px 0 40px;color:var(--mute);fo
 .steps b{font-weight:500}
 .proof{margin:18px 0 0;font-size:13px;color:var(--mute)}
 .proof a{color:var(--blue2)}
-.plan label.where,.plan label.money{grid-column:span 4}
-.plan label.date,.plan label.cur{grid-column:span 2}
+.plan label.where{grid-column:span 4}
+.plan label.date{grid-column:span 2}
 .plan label.half{grid-column:span 3}
 .plan input[type=date]{color-scheme:dark;min-height:45px}
 .plan input[type=date]::-webkit-calendar-picker-indicator{filter:invert(.7) sepia(1) hue-rotate(180deg) saturate(3);cursor:pointer}
@@ -138,7 +138,7 @@ footer{border-top:1px solid var(--line);padding:22px 0 40px;color:var(--mute);fo
 .plan input[type=range]:focus{outline:none}
 .plan input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(111,168,245,.35)}
 .plan input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 4px rgba(111,168,245,.35)}
-@media(max-width:759px){.plan label,.plan label.wide,.plan label.half{grid-column:span 3}.plan label.where,.plan label.money,.plan label.date,.plan label.cur{grid-column:1/-1}}
+@media(max-width:759px){.plan label,.plan label.wide,.plan label.half{grid-column:span 3}.plan label.where,.plan label.date{grid-column:1/-1}}
 .samples{max-width:640px;margin-top:36px}
 .samples a{display:grid;gap:4px;padding:14px 0;border-top:1px solid var(--line);color:var(--ink);text-decoration:none}
 .samples a:hover .city,.samples a:focus-visible .city{color:var(--blue)}
@@ -265,30 +265,26 @@ function readHash() {
 }
 
 const PLACES = ["Amsterdam", "Athens", "Bali", "Bangkok", "Barcelona", "Berlin", "Budapest", "Buenos Aires", "Cairo", "Cape Town", "Chiang Mai", "Copenhagen", "Cusco", "Dubai", "Dublin", "Edinburgh", "Florence", "Hanoi", "Havana", "Ho Chi Minh City", "Hong Kong", "Iceland", "Istanbul", "Japan", "Jaipur", "Kyoto", "Kerala", "Lisbon", "London", "Los Angeles", "Madrid", "Marrakesh", "Mexico City", "Milan", "Morocco", "Mumbai", "Munich", "Naples", "New Delhi", "New York City", "Osaka", "Paris", "Porto", "Prague", "Reykjavík", "Rio de Janeiro", "Rome", "San Francisco", "Santorini", "Seoul", "Seville", "Singapore", "Sydney", "Taipei", "Tbilisi", "Tokyo", "Toronto", "Valencia", "Venice", "Vienna"];
-const CURRENCIES = ["USD $ US dollar", "EUR € Euro", "GBP £ Pound", "INR ₹ Indian rupee", "JPY ¥ Japanese yen", "AUD Australian dollar", "CAD Canadian dollar", "SGD Singapore dollar", "AED UAE dirham", "CHF Swiss franc", "THB Thai baht", "MXN Mexican peso"];
-const LIKES = ["food", "street food", "coffee", "wine", "craft beer", "markets", "museums", "art", "history", "architecture", "nightlife", "live music", "shopping", "parks", "nature", "hiking", "beaches", "views", "hidden gems", "no crowds", "no tourist traps", "quiet places", "slow pace", "vegetarian", "vegan", "halal", "kid-friendly", "no long walks"];
 const BUDGETS = [0, 100, 200, 300, 400, 500, 750, 1000, 1250, 1500, 2000, 2500, 3000, 4000, 5000, 7500, 10000, 15000, 20000];
 let comboIds = 0;
-// A text box with a list that filters as you type; `multi` adds each pick to a comma list (likes), else it replaces the text.
-function combo(name, label, options, hint, cls, multi = false) {
+// A text box with a list that filters as you type.
+function combo(name, label, options, hint, cls) {
   const id = `${name}-${++comboIds}`;
   const input = el("input", { name, placeholder: "e.g. " + hint, autocomplete: "off", "aria-label": label, role: "combobox", "aria-expanded": "false", "aria-autocomplete": "list", "aria-controls": id });
   const list = el("ul", { class: "opts", id, role: "listbox", hidden: true });
   let shown = [], active = -1;
   const close = () => { list.hidden = true; input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); };
   const render = () => {
-    const parts = multi ? input.value.split(",").map(s => s.trim().toLowerCase()) : [];
-    const q = (multi ? parts[parts.length - 1] : input.value.trim().toLowerCase()) || "";
-    shown = options.filter(o => o.toLowerCase().includes(q) && !parts.includes(o.toLowerCase()) && o.toLowerCase() !== input.value.trim().toLowerCase()).slice(0, 8);
+    const q = input.value.trim().toLowerCase();
+    shown = options.filter(o => o.toLowerCase().includes(q) && o.toLowerCase() !== q).slice(0, 8);
     active = -1;
     list.replaceChildren(...shown.map((o, i) => el("li", { role: "option", id: `${id}-${i}`, "aria-selected": "false", onmousedown: e => { e.preventDefault(); pick(o); } }, o)));
     list.hidden = !shown.length;
     input.setAttribute("aria-expanded", String(!list.hidden));
   };
   const pick = o => {
-    input.value = multi ? [...input.value.split(",").slice(0, -1).map(s => s.trim()).filter(Boolean), o].join(", ") + ", " : o;
-    input.dispatchEvent(new Event("change"));
-    multi ? render() : close();
+    input.value = o;
+    close();
   };
   const move = d => {
     if (list.hidden) render();
@@ -322,28 +318,23 @@ function planBox() {
   const msg = el("p", { class: "msg", "aria-live": "polite" });
   const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const today = new Date(), later = new Date(); later.setFullYear(today.getFullYear() + 1);
-  const cur = () => { const c = form.elements.cur.value.trim(); return { code: (c.match(/^[A-Za-z]{3}/) || ["USD"])[0].toUpperCase(), sign: (c.match(/[$€£₹¥]/) || [""])[0] }; };
-  const money = n => { const { code, sign } = cur(); return sign ? sign + n.toLocaleString("en") : `${n.toLocaleString("en")} ${code}`; };
+  const money = n => "$" + n.toLocaleString("en");
   const form = el("form", { class: "plan" },
     combo("where", "Where", PLACES, "Lisbon", "where"),
     el("label", { class: "date" }, "From", el("input", { type: "date", name: "when", min: iso(today), max: iso(later) })),
     slider("days", "Days", 13, 2, i => `${i + 1} ${i ? "days" : "day"}`, "half"),
     slider("who", "Who's going", 9, 1, i => i ? `${i + 1} people` : "Solo", "half"),
-    slider("budget", "Budget for everything", BUDGETS.length - 1, 0, i => i ? money(BUDGETS[i]) : "Not sure", "money"),
-    combo("cur", "Currency", CURRENCIES, "USD", "cur"),
-    combo("love", "What you love, what to avoid", LIKES, "food, no crowds", "full", true),
+    slider("budget", "Budget for everything", BUDGETS.length - 1, 0, i => i ? money(BUDGETS[i]) : "Not sure", "full"),
+    el("label", { class: "full" }, "What you love, what to avoid", el("input", { name: "love", placeholder: "e.g. food, no crowds", autocomplete: "off" })),
     el("div", { class: "go" }, el("button", { class: "btn main", type: "submit" }, "Plan my trip"), el("a", { href: SAMPLES[0].h, onclick: () => scrollTo(0, 0) }, "or see a sample plan")),
     msg);
-  form.elements.cur.value = "USD $ US dollar";
-  form.elements.cur.addEventListener("change", () => form.elements.budget.paint());
-  form.elements.cur.addEventListener("input", () => form.elements.budget.paint());
   form.onsubmit = e => {
     e.preventDefault();
     const f = form.elements, where = f.where.value.trim();
     if (!where) { msg.textContent = "Where are you going?"; f.where.focus(); return; }
     const days = +f.days.value + 1, people = +f.who.value + 1, budget = BUDGETS[+f.budget.value];
     const when = f.when.value ? new Date(f.when.value + "T12:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "";
-    const love = f.love.value.replace(/[,\s]+$/, "");
+    const love = f.love.value.trim();
     const text = [`${days} ${days > 1 ? "days" : "day"} in ${where}${when ? " from " + when : ""}`, people > 1 ? `${people} people` : "solo",
       budget && money(budget) + " for everything", love].filter(Boolean).join(", ");
     // The agent's own page sends to Benzo alone. The prefill chat also included ASI:One's assistant, which answered instead.
