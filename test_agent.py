@@ -424,6 +424,14 @@ light = A.plan_days(town, 1, [], ai=[[("Morning", mill, None, None), ("Lunch", n
 assert [p["name"] for _, p in light[0]] == ["Old Mill", "Nonna"], light  # a relaxed day keeps the AI's empty slots
 full = A.plan_days(town, 1, [], ai=[[("Morning", mill, None, None), ("Lunch", nonna, None, None), ("Afternoon", None, None, None), ("Evening", None, None, None)]])
 assert len(full[0]) == 4  # otherwise empty slots are filled
+saved_ask = A.ask_model
+q4 = "4 days in Marrakesh from 1 Apr 2027, 4 people, $2,000 for everything, kids, markets"
+A.ask_model = lambda text, today: ({**A.read_by_rules(q4, today), "new_trip": True, "quotes": {"people": "four of us with kids", "start_date": "April 1st"}}, "test")
+got, _ = A.read_request(q4, A.date(2026, 12, 19))
+assert got["people"] == 4 and str(got["start"]) == "2027-04-01", got  # a misquote the simple reader agrees with stands
+A.ask_model = lambda text, today: ({**A.read_by_rules(q4, today), "people": 6, "new_trip": True, "quotes": {"people": "six of us"}}, "test")
+assert A.read_request(q4, A.date(2026, 12, 19))[0]["people"] == 4  # a number with no words behind it gives way to the one in the words
+A.ask_model = saved_ask
 walk_ = next(p for p in town if p["name"] == "River Walk")
 far_eat = {**nonna, "name": "Far Diner", "lat": 10.03}  # about 3 km off, like Tokyo's burger between two stops in one building
 moved = A.plan_days(town + [far_eat], 1, [], ai=[[("Morning", mill, None, None), ("Lunch", far_eat, 735, None), ("Afternoon", walk_, None, None)]])
@@ -635,6 +643,9 @@ assert base[1][-1]["name"] == "Big Ruin" and base[1][-1]["_stay"] == 360 and bas
 site = {"kind": "see", "name": "Big Ruin", "text": "A ruin.", "lat": 10.6, "lon": 20.6, "_far_m": 120, "_stay": 360, "tips": []}
 day = A.far_day([("Morning", {"name": "Plaza", "kind": "see"}), ("Lunch", {"name": "Cafe", "kind": "eat"}), ("Afternoon", site), ("Evening", {"name": "Bar", "kind": "drink"})])
 assert [p["name"] for _, p in day] == ["Big Ruin", "Bar"], day
-assert A.schedule([("Morning", site)])[0][:2] == (11 * 60, 17 * 60)  # leaves at 9:00, two hours there, a six-hour visit
+assert A.schedule([("Morning", site)])[0][:2] == (8 * 60, 14 * 60)  # leaves at 6:00, two hours there, a six-hour visit
+bar = {"name": "Bar", "kind": "drink", "lat": 10.0, "lon": 20.0, "hours": ""}
+back = A.schedule([("Morning", site), ("Evening", bar)])
+assert back[1][0] <= 20 * 60 + 30 and back[1][4][2] == 120, [(A.clock(r[0]), r[3]["name"]) for r in back]  # the same ride back, dinner in town
 assert A.serves({"name": "Green Bowl", "text": "Vegan dishes."}, "vegetarian") and not A.serves({"name": "Eel House", "text": "Grilled eel."}, "vegan")
 print("all checks passed")

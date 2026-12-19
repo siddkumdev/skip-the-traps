@@ -270,7 +270,7 @@ let comboIds = 0;
 // A text box with a list that filters as you type.
 function combo(name, label, options, hint, cls) {
   const id = `${name}-${++comboIds}`;
-  const input = el("input", { name, placeholder: "e.g. " + hint, autocomplete: "off", "aria-label": label, role: "combobox", "aria-expanded": "false", "aria-autocomplete": "list", "aria-controls": id });
+  const input = el("input", { name, placeholder: "e.g. " + hint, autocomplete: "off", maxlength: 80, "aria-label": label, role: "combobox", "aria-expanded": "false", "aria-autocomplete": "list", "aria-controls": id });
   const list = el("ul", { class: "opts", id, role: "listbox", hidden: true });
   let shown = [], active = -1;
   const close = () => { list.hidden = true; input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); };
@@ -322,10 +322,10 @@ function planBox() {
   const form = el("form", { class: "plan" },
     combo("where", "Where", PLACES, "Lisbon", "where"),
     el("label", { class: "date" }, "From", el("input", { type: "date", name: "when", min: iso(today), max: iso(later) })),
-    slider("days", "Days", 13, 2, i => `${i + 1} ${i ? "days" : "day"}`, "half"),
+    slider("days", "Days", 6, 2, i => `${i + 1} ${i ? "days" : "day"}`, "half"),
     slider("who", "Who's going", 9, 1, i => i ? `${i + 1} people` : "Solo", "half"),
     slider("budget", "Budget for everything", BUDGETS.length - 1, 0, i => i ? money(BUDGETS[i]) : "Not sure", "full"),
-    el("label", { class: "full" }, "What you love, what to avoid", el("input", { name: "love", placeholder: "e.g. food, no crowds", autocomplete: "off" })),
+    el("label", { class: "full" }, "What you love, what to avoid", el("input", { name: "love", placeholder: "e.g. food, no crowds", autocomplete: "off", maxlength: 300 })),
     el("div", { class: "go" }, el("button", { class: "btn main", type: "submit" }, "Plan my trip"), el("a", { href: SAMPLES[0].h, onclick: () => scrollTo(0, 0) }, "or see a sample plan")),
     msg);
   form.onsubmit = e => {
@@ -333,7 +333,7 @@ function planBox() {
     const f = form.elements, where = f.where.value.trim();
     if (!where) { msg.textContent = "Where are you going?"; f.where.focus(); return; }
     const days = +f.days.value + 1, people = +f.who.value + 1, budget = BUDGETS[+f.budget.value];
-    const when = f.when.value ? new Date(f.when.value + "T12:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "";
+    const when = f.when.value ? new Date(f.when.value + "T12:00").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "";  // with the year: 19 Dec next year is not today
     const love = f.love.value.trim();
     const text = [`${days} ${days > 1 ? "days" : "day"} in ${where}${when ? " from " + when : ""}`, people > 1 ? `${people} people` : "solo",
       budget && money(budget) + " for everything", love].filter(Boolean).join(", ");

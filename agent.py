@@ -531,14 +531,15 @@ def read_request(text, today, earlier=""):
             request["start"] = request["start"].replace(year=today.year + (request["start"].replace(year=today.year) < today))
         except ValueError:  # 29 Feb
             request["start"] = None
-    if request["start"] and not backed(request, "start_date", said):
+    rules = read_by_rules(said, today)  # a reading the simple patterns agree with stands even when the AI's quote is off
+    if request["start"] and not backed(request, "start_date", said) and request["start"] != rules["start"]:
         request["start"] = None  # no words behind the date: say "no dates yet" instead
     if request.get("arrive") is not None and not re.search(r"\b(land|arriv|get (in|there)|fly(ing)? in|flight|train|reach)", said, re.I):
         request["arrive"] = None  # a time with no travel words behind it is a guess
     if request.get("leave") is not None and not re.search(r"\b(leav|depart|fly(ing)? (out|home|back)|flight|train|check.?out)", said, re.I):
         request["leave"] = None
     if request["people"] and not backed(request, "people", said):
-        request["people"] = None  # no words behind the group: say "I assumed 2 people" instead
+        request["people"] = rules["people"]  # no words behind the AI's group: the count in the words, else "I assumed 2 people"
     return request, f"read by {how}"
 
 
@@ -1558,18 +1559,24 @@ def place_ideas(ideas, built, reach_km=40):
         b["wish"] = idea["on"] = b["n"]
 
 
+EARLY_START = 6 * 60
+
+
 def schedule(stops, weekday=None, start=None):
     """[(arrive, leave, when, place, move to here or None)] with slack after every move and a free hour each day.
     Nobody arrives before the guide's opening time."""
     first = stops[0][1].get("_at") if stops else None
-    rows, now, dined = [], max(min(first, EARLIEST["Morning"]) if first and first >= 6 * 60 else EARLIEST["Morning"], start or 0), False
+    far = stops[0][1].get("_far_m") if stops else None  # a day trip (Machu Picchu) leaves at 6:00, so dinner is back in town
+    rows, now, dined = [], max(EARLY_START if far else min(first, EARLIEST["Morning"]) if first and first >= 6 * 60 else EARLIEST["Morning"], start or 0), False
     for index, (when, place) in enumerate(stops):
         way = move(stops[index - 1][1], place) if index else None
+        if way and stops[index - 1][1].get("_far_m"):  # back from the day trip: the same ride as the way out
+            way = (way[0], way[1], stops[index - 1][1]["_far_m"])
         if way:
             now += way[2] + SLACK
         if when == "Evening" and not dined:
             now, dined = max(now + FREE_TIME, EARLIEST["Evening"]), True
-        wanted = 9 * 60 + place["_far_m"] if not rows and place.get("_far_m") else place.get("_at")
+        wanted = EARLY_START + place["_far_m"] if not rows and place.get("_far_m") else place.get("_at")
         arrive = max(now, wanted if wanted and wanted >= 6 * 60 else EARLIEST[when])  # the AI's time; never before the last stop ends
         opening = next_open(place.get("hours"), weekday, arrive)
         arrive = opening if opening and opening > 0 else arrive  # wait for the guide's opening time, breaks included
