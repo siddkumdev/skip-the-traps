@@ -79,6 +79,10 @@ h2{font-family:var(--serif);font-weight:400;font-size:34px;margin:0 0 12px;line-
 .stop .name{font-size:17px;font-weight:500}
 .tag{display:inline-block;font-size:12px;border:1px solid var(--blue2);color:var(--blue2);border-radius:3px;padding:1px 6px;margin-left:8px;vertical-align:2px}
 .tag.fam{border-color:var(--mute);color:var(--mute)}
+.read.old{color:var(--ink)}
+.tag.check{margin:0 6px 0 0;background:rgba(111,168,245,.16)}
+.stopbtns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.stopbtns .btn{font-size:13px;padding:7px 11px}
 .read{font-size:13px;color:var(--mute);margin-top:8px}
 .tip{font-size:14px;color:var(--blue2);margin:6px 0 0}
 .pic{position:relative;aspect-ratio:4/5;border-radius:6px;overflow:hidden;background:#0e0d0c;border:1px solid var(--line)}
@@ -714,10 +718,23 @@ function stopCard(s, i, day) {
       el("div", { class: "name" }, s.n, tag),
       el("div", { class: "read caps" }, read.join(" · ")),
       s.h ? el("div", { class: "read" }, "Hours (guide): " + s.h) : null,
-      el("div", { class: "read" }, (s.p ? "Price (guide): " + s.p : "No price in the guide") + (s.pv ? ` · about ${s.pv.toLocaleString("en")} Wikipedia views in 30 days` : "")),
+      priceLine(s),
+      s.pv ? el("div", { class: "read" }, `About ${s.pv.toLocaleString("en")} Wikipedia views in 30 days`) : null,
       trip.qu && s.qe ? el("div", { class: "read" }, el("span", { class: "tag caps" }, "quiet"), s.qe === s.q ? " The guide says so above." : ` The guide: “${s.qe}”`) : null,
-      (s.tp || []).map(x => el("p", { class: "tip" }, x))),
+      (s.tp || []).map(x => el("p", { class: "tip" }, x)),
+      el("div", { class: "stopbtns" },
+        el("a", { class: "btn", href: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(`${s.n}, ${s.ad || day.c}`), target: "_blank", rel: "noopener" }, "Open in Google Maps"),
+        el("a", { class: "btn", href: "https://www.google.com/maps/dir/?api=1&destination=" + (s.la == null ? encodeURIComponent(`${s.n}, ${s.ad}`) : `${s.la},${s.lo}`), target: "_blank", rel: "noopener" }, "Directions"))),
     el("div", { class: "pic", "data-wd": s.wd || "", "data-im": s.im || "", "data-k": s.k, "data-la": s.la, "data-lo": s.lo, "data-n": s.n }));
+}
+
+// Guide prices age: one listed two or more years ago, or with no date, is flagged to check before going.
+function priceLine(s) {
+  if (!s.p) return el("div", { class: "read" }, "No price in the guide");
+  const age = s.e ? new Date().getFullYear() - +s.e : null;
+  if (age !== null && age < 2 || /^free\b/i.test(s.p)) return el("div", { class: "read" }, `Price (guide${s.e ? ", " + s.e : ""}): ${s.p}`);
+  return el("div", { class: "read old" }, el("span", { class: "tag caps check" }, "check price"),
+    ` ${s.p} · ${age === null ? "the guide gives no date for this price" : `from a guide entry last updated in ${s.e}, so it may have gone up`}`);
 }
 
 // Photos load only when they come into view: sights get their guide or Wikidata photo; places to eat get a map of their street.
